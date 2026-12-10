@@ -15,7 +15,7 @@ import { createHeadNavigation, createPageOrientationSensor } from '../../lib/hea
 import { createDraftSaver } from '../../lib/receipt-draft.js';
 import { createNativeConfirmation } from '../../lib/native-confirmation.js';
 export default {
-  data: { busy: false, bindingState: 'checking', captureState: 'idle', recognitionState: 'idle', previewItems: [], photoVisible: false, photoMessage: '', billVisible: false, bill: {}, receiptId: '', selectedAction: 'voice', reviewBusy: false, reviewMessage: '', voiceState: 'idle', voiceActive: false, voiceTranscript: '', voiceScrollTop: 0, authorizationVisible: false, authorizationCode: '', authorizationUrl: '', message: '正在检查绑定…', canRetry: false, entryHint: '单击拍照，自动识别账单', focusedField: '', fieldEditorVisible: false, fieldTitle: '', fieldCurrent: '', fieldOptions: [], fieldOptionsMessage: '', fieldOptionsScrollTop: 0 },
+  data: { busy: false, bindingState: 'checking', captureState: 'idle', recognitionState: 'idle', previewUrl: '', previewSession: 0, previewStatus: '', previewUnconfirmed: false, photoVisible: false, photoMessage: '', billVisible: false, bill: {}, receiptId: '', selectedAction: 'voice', reviewBusy: false, reviewMessage: '', voiceState: 'idle', voiceActive: false, voiceTranscript: '', voiceScrollTop: 0, authorizationVisible: false, authorizationCode: '', authorizationUrl: '', message: '正在检查绑定…', canRetry: false, entryHint: '单击拍照，自动识别账单', focusedField: '', fieldEditorVisible: false, fieldTitle: '', fieldCurrent: '', fieldOptions: [], fieldOptionsMessage: '', fieldOptionsScrollTop: 0 },
   onLoad() {
     this.setData({ submissionState: 'idle', submissionPending: false, writeAuthorizationUrl: '', headNavigationMessage: '', headNavigationProblem: false });
     this.lastReviewAction = 'voice'; this.lastFocusedField = 'merchant'; this.fieldColumn = 0; this.lastReviewSwipe = null;
@@ -94,7 +94,7 @@ export default {
           this.setData({ submissionState: 'idle', submissionPending: false, selectedAction: 'voice', focusedField: 'merchant', fieldEditorVisible: false, reviewMessage: '', voiceState: 'idle', voiceActive: false, voiceTranscript: '', voiceScrollTop: 0, writeAuthorizationUrl: '' });
           this.loadReviewOptions();
         }
-        const messages = { AUTH_STORAGE_UNAVAILABLE: '当前运行时不支持保存设备授权，请升级运行时', AUTH_STORAGE_FAILED: '设备授权存储失败，请重试', RECEIPT_ARCHIVE_FAILED: '原图保存失败，请重试', AUTH_REQUIRED: '设备授权已失效，请重试并在手机授权', DEVICE_ACCESS_DENIED: '已拒绝授权，可重试重新申请', DEVICE_CODE_EXPIRED: '授权码已过期，请重试', DEVICE_CODE_USED: '授权码已使用，请重试', DEVICE_RATE_LIMIT: '授权请求过于频繁，请稍后重试', DEVICE_ENDPOINT_UNAVAILABLE: '后端尚未部署设备授权接口', RATE_LIMITED: '识别请求过于频繁，请稍后重试', TIMEOUT: '识别超时，请重试', INVALID_RESULT: '识别结果无效，请重试', NETWORK_ERROR: '连接失败，请检查网络后重试', BACKEND_UNAVAILABLE: '识别服务暂不可用，请稍后重试', BACKEND_NOT_CONFIGURED: '后端尚未配置识别服务', BACKEND_REDIRECT: '后端地址发生跳转，请检查 HTTPS 配置', BACKEND_CONFIG: '后端 HTTPS 地址配置无效', RUNTIME_UNSUPPORTED: '当前运行时不支持识别网络接口', IMAGE_TOO_LARGE: '照片过大，请重新拍摄', IMAGE_ENCODING_UNSUPPORTED: '当前运行时不支持照片格式转换', IMAGE_ENCODING_FAILED: '照片转换失败，请重新拍摄', RECEIPT_NOT_FOUND: '未识别到账单，请重新拍摄', RECOGNITION_FAILED: '识别失败，请重试' };
+        const messages = { AUTH_STORAGE_UNAVAILABLE: '当前运行时不支持保存设备授权，请升级运行时', AUTH_STORAGE_FAILED: '设备授权存储失败，请重试', RECEIPT_ARCHIVE_FAILED: '原图保存失败，请重试', AUTH_REQUIRED: '设备授权已失效，请重试并在手机授权', DEVICE_ACCESS_DENIED: '已拒绝授权，可重试重新申请', DEVICE_CODE_EXPIRED: '授权码已过期，请重试', DEVICE_CODE_USED: '授权码已使用，请重试', DEVICE_RATE_LIMIT: '授权请求过于频繁，请稍后重试', DEVICE_ENDPOINT_UNAVAILABLE: '后端尚未部署设备授权接口', RATE_LIMITED: '识别请求过于频繁，请稍后重试', TIMEOUT: '识别超时，请重试', INVALID_RESULT: '识别结果无效，请重试', NETWORK_ERROR: '连接失败，请检查网络后重试', BACKEND_UNAVAILABLE: '识别服务暂不可用，请稍后重试', BACKEND_NOT_CONFIGURED: '后端尚未配置识别服务', RECEIPT_PROVIDER_CONFIG: 'AI密钥或模型配置不可用，请检查后端配置', RECEIPT_PROVIDER_LIMIT: 'AI服务额度或速率受限，请稍后重试', RECEIPT_PROVIDER_ERROR: 'AI服务商返回错误，原图已保存，请稍后重试', RECEIPT_CONNECTION: '后端无法连接AI服务，请检查服务器网络', RECEIPT_TIMEOUT: 'AI识别超时，原图已保存，可稍后重试', RECEIPT_INVALID_RESULT: 'AI识别结果格式无效，原图已保存', RECEIPT_INCOMPLETE: 'AI识别结果不完整，请重试或手工录入', RECEIPT_REFUSED: 'AI无法处理此图片，请重新拍摄或手工录入', BACKEND_REDIRECT: '后端地址发生跳转，请检查 HTTPS 配置', BACKEND_CONFIG: '后端 HTTPS 地址配置无效', RUNTIME_UNSUPPORTED: '当前运行时不支持识别网络接口', IMAGE_TOO_LARGE: '照片过大，请重新拍摄', IMAGE_ENCODING_UNSUPPORTED: '当前运行时不支持照片格式转换', IMAGE_ENCODING_FAILED: '照片转换失败，请重新拍摄', RECEIPT_NOT_FOUND: '未识别到账单，请重新拍摄', RECOGNITION_FAILED: '识别失败，请重试' };
         this.setData({ recognitionState: state, ...(!busy ? { authorizationVisible: false, authorizationCode: '', authorizationUrl: '' } : {}), billVisible: state === 'recognized', receiptId: result?.receiptId || '', bill: result ? presentBill(result.values) : {}, busy: busy || !!this.controller?.snapshot().busy || this.captureActionBusy, canRetry: state === 'failed', ...(state === 'recognizing' ? { message: '正在识别账单…' } : state === 'failed' ? { message: messages[error] || messages.RECOGNITION_FAILED } : state === 'recognized' ? { message: '' } : {}) }, () => this.syncHeadNavigation());
       },
     });
@@ -123,7 +123,9 @@ export default {
           this.logDiagnostic('[capture]', failure);
         }
         if (recognition.state === 'recognized') message = '';
-        this.setData({ captureState: state, previewItems: preview ? [preview] : [], busy: busy || recognition.busy || this.captureActionBusy || !!this.bindingAbort, ...(this.bindingReady ? { canRetry: !!failure || recognition.state === 'failed', message } : {}) });
+        this.setData({ captureState: state, previewUrl: preview?.src || '', previewSession: preview?.id || 0, previewUnconfirmed: !!preview?.unconfirmed, previewStatus: preview ? preview.playing ? '实时取景播放中' : preview.unconfirmed ? '未收到视频播放反馈，滑动可重开取景' : '正在启动实时取景…' : '', busy: busy || recognition.busy || this.captureActionBusy || !!this.bindingAbort, ...(this.bindingReady ? { canRetry: !!failure || recognition.state === 'failed', message } : {}) }, () => {
+          if (preview) this.mountPreview(preview.id);
+        });
         if (photo && !this.data.billVisible) this.photoDisplay.show(photo);
         else if (!photo) this.photoDisplay.clear();
         this.maybeOpenPreview();
@@ -286,6 +288,23 @@ export default {
     this.setData({ focusedField: next.field });
     return true;
   },
+  mountPreview(id) {
+    if (!this.allowCameraAction() || this.data.billVisible || this.data.photoVisible || this.data.authorizationVisible) return false;
+    return this.controller?.activatePreview(id, () => {
+      const video = wx.createVideoContext?.('receipt-viewfinder');
+      if (!video || typeof video.play !== 'function') return false;
+      video.play(); return true;
+    });
+  },
+  restartPreview(event) {
+    event?.preventDefault?.(); event?.stopPropagation?.();
+    if (!this.allowCameraAction() || !this.bindingReady || this.data.billVisible || this.recognition.snapshot().busy || this.controller.snapshot().busy || this.controller.snapshot().state !== 'previewing') return false;
+    if (!this.acceptCaptureInput(event, 'restart-preview')) return false;
+    this.wantsPreview = false;
+    this.controller.discard('preview-retry');
+    this.wantsPreview = true;
+    return this.maybeOpenPreview();
+  },
   previewEventSession(event) { return Number(event?.currentTarget?.dataset?.session ?? event?.target?.dataset?.session); },
   previewPlaying(event) {
     if (this.pageHidden || this.pageClosed) return false;
@@ -343,6 +362,10 @@ export default {
       if (this.data.fieldEditorVisible) { event.preventDefault(); return this.activateReview('voice-cancel', event); }
       this.discard('return'); return;
     }
+    if (!this.data.billVisible && this.data.previewUnconfirmed && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.code)) {
+      if (this.pendingKeyAction) this.pendingKeyAction = 'ignore';
+      return this.restartPreview(event);
+    }
     if (this.data.billVisible && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.code)) {
       event.preventDefault();
       if (!this.data.reviewBusy || this.data.voiceActive) {
@@ -374,7 +397,7 @@ export default {
     event.preventDefault();
     if (action === 'ignore') return false;
     if (action.startsWith('review-')) return this.activateReview(action.slice(7), event);
-    return action === 'retry' ? this.retry(event) : action === 'open-preview' ? this.openPreview(event) : this.confirmCapture(event);
+    return action === 'retry' ? this.retry(event) : action === 'open-preview' ? this.openPreview(event) : action === 'restart-preview' ? this.restartPreview(event) : this.confirmCapture(event);
   },
   acceptCaptureInput(event, action) {
     const source = event?.code === 'Enter' ? 'key' : 'tap', time = Date.now(), previous = this.lastCaptureInput;
@@ -495,22 +518,26 @@ export default {
 <scroll-view class="review-feedback" scroll-y="true" ink:if="{{!voiceActive && !fieldEditorVisible && (reviewMessage || headNavigationMessage || writeAuthorizationUrl || voiceTranscript)}}"><text class="review-message">{{reviewMessage}}</text><text class="review-message" ink:if="{{headNavigationMessage}}">{{headNavigationMessage}}</text><text class="review-transcript" ink:if="{{voiceTranscript}}">识别：{{voiceTranscript}}</text><text class="authorization-url" ink:if="{{writeAuthorizationUrl}}">{{writeAuthorizationUrl}}</text></scroll-view>
 <view class="review-actions"><button class="{{(!focusedField || voiceActive || fieldEditorVisible) && selectedAction === 'voice' ? 'selected' : ''}}" bindtap="voiceEdit" disabled="{{(reviewBusy && voiceState !== 'listening') || submissionPending || submissionState === 'succeeded'}}">{{voiceState === 'listening' ? '结束收音' : voiceState === 'stopping' ? '结束中…' : voiceState === 'correcting' ? '正在分析' : fieldEditorVisible ? '重新收音' : '语音修改'}}</button><button class="{{(!focusedField || voiceActive || fieldEditorVisible) && selectedAction === 'draft' ? 'selected' : ''}}" bindtap="saveDraft" disabled="{{(reviewBusy && !voiceActive) || submissionPending || submissionState === 'succeeded'}}">{{voiceActive || fieldEditorVisible ? '取消' : '草稿'}}</button><button class="{{!focusedField && selectedAction === 'confirm' ? 'selected' : ''}}" bindtap="submitBill" disabled="{{reviewBusy || fieldEditorVisible}}">{{submissionState === 'succeeded' || submissionState === 'conflict' ? '继续拍摄' : '确认'}}</button></view>
 </view>
-<view class="{{billVisible ? 'screen screen-hidden' : 'screen'}}">
+<view class="{{billVisible ? 'screen capture-screen screen-hidden' : 'screen capture-screen'}}">
 <view class="authorization" ink:if="{{authorizationVisible}}"><text class="hint">请先绑定知产</text><text class="authorization-url">{{authorizationUrl}}</text><text class="authorization-code">{{authorizationCode}}</text><text class="hint">手机核对绑定码，允许识别并保存原图</text></view>
-<view class="preview-frame" ink:if="{{bindingState === 'bound' && !billVisible && !photoVisible && !authorizationVisible}}" bindtap="capture"><video ink:for="{{previewItems}}" ink:key="id" data-session="{{item.id}}" src="{{item.src}}" class="viewfinder" autoplay="true" muted="true" object-fit="contain" bindplaying="previewPlaying" binderror="previewError"></video></view>
+<view class="preview-frame" ink:if="{{bindingState === 'bound' && !billVisible && !photoVisible && !authorizationVisible}}" bindtap="capture"><video id="receipt-viewfinder" ink:if="{{previewUrl}}" data-session="{{previewSession}}" src="{{previewUrl}}" class="viewfinder" autoplay="true" muted="true" object-fit="contain" bindplaying="previewPlaying" binderror="previewError"></video></view>
 <canvas id="captured-photo" width="400" height="180" class="{{photoVisible && !billVisible && !authorizationVisible ? 'photo-canvas' : 'photo-canvas photo-hidden'}}"></canvas>
+<text class="preview-status" ink:if="{{previewUrl && !billVisible && !photoVisible && !authorizationVisible}}">{{previewStatus}}</text>
 <text class="hint" ink:if="{{!billVisible && !authorizationVisible}}">{{message || entryHint}}</text>
 <text class="hint" ink:if="{{!billVisible && !authorizationVisible && photoMessage}}">{{photoMessage}}</text>
 <button class="retry" ink:if="{{!billVisible && canRetry}}" bindtap="retry" disabled="{{busy}}">{{bindingState === 'failed' ? '重新绑定' : '重试'}}</button>
 <button class="retry" ink:if="{{!billVisible && canRetry && photoVisible}}" bindtap="retake" disabled="{{busy}}">重拍</button>
+<button class="retry" ink:if="{{previewUnconfirmed && !billVisible && !photoVisible && !authorizationVisible}}" bindtap="restartPreview" disabled="{{busy}}">重开实时取景</button>
 </view></page>
 <style>
 .screen { width:100%; height:100%; box-sizing:border-box; padding:12px; background-color:#000; color:#40ff5e; display:flex; flex-direction:column; justify-content:center; }
+.capture-screen { padding:8px; justify-content:flex-start; }
 .screen-hidden { height:0; padding:0; overflow:hidden; visibility:hidden; }
-.preview-frame { width:400px; max-width:100%; height:180px; flex-shrink:0; align-self:center; }
+.preview-frame { width:100%; height:0; flex:1; min-height:0; align-self:center; }
 .viewfinder { width:100%; height:100%; }
-.photo-canvas { width:400px; max-width:100%; height:180px; flex-shrink:0; align-self:center; }
-.photo-hidden { height:0; visibility:hidden; }
+.photo-canvas { width:100%; height:0; flex:1; min-height:0; align-self:center; object-fit:contain; }
+.photo-hidden { height:0; flex:0; visibility:hidden; }
+.preview-status { flex-shrink:0; font-size:12px; line-height:16px; text-align:center; padding-top:4px; }
 .hint { font-size:16px; text-align:center; margin-top:8px; }
 .retry { font-size:16px; margin-top:8px; }
 .authorization { display:flex; flex-direction:column; align-items:center; }

@@ -10,6 +10,17 @@ function memoryStore(initial = null) {
   return { read: () => value, write: (resource, next) => { value = next; }, remove: () => { value = null; } };
 }
 const saved = (extra = {}) => JSON.stringify({ version: 1, resource: prefix, accessToken: 's'.repeat(43), scope: 'receipt:recognize', expiresAt: null, ...extra });
+
+test('known provider error codes survive transport without exposing raw messages or automatic retries', async () => {
+  for (const [status, code] of [[503, 'RECEIPT_PROVIDER_CONFIG'], [429, 'RECEIPT_PROVIDER_LIMIT'], [502, 'RECEIPT_PROVIDER_ERROR'], [502, 'RECEIPT_CONNECTION'], [504, 'RECEIPT_TIMEOUT'], [502, 'RECEIPT_INVALID_RESULT'], [502, 'RECEIPT_INCOMPLETE'], [422, 'RECEIPT_REFUSED']]) {
+    let calls = 0;
+    const api = createReceiptApi({ credentialStore: memoryStore(saved()), fetchImpl: async () => {
+      calls++; return json({ error: { code, message: 'private provider detail' } }, status);
+    } });
+    await assert.rejects(api.recognize({ data: new ArrayBuffer(3), mimeType: 'image/webp' }), failure => failure.message === code);
+    assert.equal(calls, 1); api.close();
+  }
+});
 test('native WebP bytes are uploaded unchanged and the archive identifier stays outside the candidate', async () => {
   const raw = new Uint8Array([82, 73, 70, 70, 1, 2, 3]).buffer;
   const id = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';

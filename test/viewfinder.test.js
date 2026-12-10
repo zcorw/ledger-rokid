@@ -123,3 +123,49 @@ test('diagnostic and URL cleanup failures do not interrupt track release', async
   try { console.log = () => { throw new Error('logger unavailable'); }; await r.ready(); assert.doesNotThrow(() => r.c.discard()); assert.equal(r.tracks[0].stops, 1); assert.equal(r.c.snapshot().state, 'idle'); }
   finally { console.log = original; r.c.close(); }
 });
+
+test('mounted native playback starts once and cannot activate a released or replaced session', async () => {
+  const r = rig(); await r.ready(); let plays = 0;
+  const old = r.c.snapshot().preview.id;
+  assert.equal(r.c.activatePreview(old, () => { plays++; }), true);
+  assert.equal(r.c.activatePreview(old, () => { plays++; }), false);
+  assert.equal(plays, 1); assert.equal(r.counts().shots, 0);
+  r.c.discard(); await r.c.start();
+  assert.equal(r.c.activatePreview(old, () => { plays++; }), false);
+  assert.equal(r.c.activatePreview(r.c.snapshot().preview.id, () => { plays++; }), true);
+  assert.equal(plays, 2); r.c.close();
+  assert.equal(r.c.activatePreview(old, () => { plays++; }), false);
+});
+
+test('missing playback confirmation is visible without claiming a frame or taking a photo', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = rig(); await r.ready();
+  assert.equal(r.c.snapshot().preview.playing, false);
+  assert.equal(r.c.snapshot().preview.unconfirmed, false);
+  t.mock.timers.tick(6000);
+  assert.equal(r.c.snapshot().preview.unconfirmed, true);
+  assert.equal(r.c.snapshot().stage, 'preview-unconfirmed');
+  assert.equal(r.counts().shots, 0); assert.equal(r.tracks[0].stops, 0);
+  r.c.markPlaying(r.c.snapshot().preview.id);
+  assert.equal(r.c.snapshot().preview.unconfirmed, false);
+  assert.equal(r.c.snapshot().preview.playing, true);
+  r.c.close(); const count = r.states.length; t.mock.timers.tick(10000);
+  assert.equal(r.states.length, count);
+});
+
+test('explicit native playback failure releases the stream and exposes the failed stage', async () => {
+  const r = rig(); await r.ready();
+  assert.equal(r.c.activatePreview(r.c.snapshot().preview.id, () => { throw new Error('native play rejected'); }), false);
+  assert.equal(r.c.snapshot().state, 'failed');
+  assert.equal(r.c.snapshot().failure.step, 'preview-play-requested');
+  assert.equal(r.tracks[0].stops, 1); assert.equal(r.counts().shots, 0); r.c.close();
+});
+
+test('autoplay hosts without VideoContext and synchronous playing events remain compatible', async () => {
+  const r = rig(); await r.ready(); const id = r.c.snapshot().preview.id;
+  assert.equal(r.c.activatePreview(id, () => false), false);
+  assert.equal(r.c.snapshot().state, 'previewing');
+  assert.equal(r.c.activatePreview(id, () => r.c.markPlaying(id)), true);
+  assert.equal(r.c.snapshot().stage, 'preview-playing');
+  assert.equal(r.c.snapshot().preview.playing, true); r.c.close();
+});

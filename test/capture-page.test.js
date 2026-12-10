@@ -19,7 +19,7 @@ const result = () => ({ status: 200, body: { amount: '1234.25', expenseDate: '20
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function key(code, repeat = false) { return { code, repeat, prevented: false, preventDefault() { this.prevented = true; } }; }
 function page(overrides = {}) {
-  let requests = 0, shots = 0, recognitions = 0, stops = 0, updates = 0, urlCount = 0, time = 1000;
+  let requests = 0, shots = 0, recognitions = 0, stops = 0, updates = 0, urlCount = 0, time = 1000, videoPlays = 0;
   const events = [], revoked = [], decoded = [], canvasCalls = [], streams = [];
   const headListeners = new Map();
   const orientation = { starts: 0, stops: 0, quaternion: null, addEventListener(type, fn) { headListeners.set(type, fn); }, removeEventListener(type, fn) { if (headListeners.get(type) === fn) headListeners.delete(type); }, start() { this.starts++; }, stop() { this.stops++; }, emit(value) { this.quaternion = value; headListeners.get('reading')?.(); } };
@@ -35,6 +35,7 @@ function page(overrides = {}) {
   };
   if (overrides.missingURL) environment.URL = {};
   const wx = {
+    createVideoContext: id => { assert.equal(id, 'receipt-viewfinder'); return overrides.videoContext ? overrides.videoContext(id) : { play() { videoPlays++; } }; },
     getStorageSync: key => overrides.storage?.get(key) ?? null,
     setStorageSync: (key, value) => overrides.storage?.set(key, value),
     removeStorageSync: key => overrides.storage?.delete(key),
@@ -48,13 +49,13 @@ function page(overrides = {}) {
     recognize, close: () => overrides.close?.(), ...overrides.api,
   });
   const p = new Function(...Object.keys(fieldReview), 'createHeadNavigation', 'createPageOrientationSensor', 'wx', 'createViewfinderController', 'createPhotoDisplayController', 'createReceiptRecognitionController', 'createReceiptApi', 'createReceiptCredentialStore', 'presentBill', 'presentVoiceFeedback', 'createVoiceReview', 'createDraftSaver', 'createNativeConfirmation', 'receiptApiConfig', 'globalThis', 'Date', 'console', script)(...Object.values(fieldReview), options => createHeadNavigation({ ...options, now: () => time, ...(overrides.headTimers || {}) }), page => createPageOrientationSensor(page, overrides.sensorFactory || (() => orientation)), wx, createViewfinderController, createPhotoDisplayController, createReceiptRecognitionController, apiFactory, createReceiptCredentialStore, presentBill, presentVoiceFeedback, options => createVoiceReview({ ...options, speechFactory: overrides.speechFactory || (() => { throw new Error('SPEECH_UNSUPPORTED'); }) }), createDraftSaver, createNativeConfirmation, receiptApiConfig, environment, { now: () => time }, overrides.hostConsole || { log() {} });
-  p.setData = function(value, callback) { const apply = () => { updates++; Object.assign(this.data, value); callback?.call(this); }; if (overrides.deferBill && value.billVisible === true) queueMicrotask(apply); else apply(); };
+  p.setData = function(value, callback) { const apply = () => { updates++; Object.assign(this.data, value); callback?.call(this); }; if ((overrides.deferBill && value.billVisible === true) || (overrides.deferPreview && Object.hasOwn(value, 'previewUrl'))) queueMicrotask(apply); else apply(); };
   if (!overrides.sensorFactory && overrides.worldAwareness !== false) {
     p.enableWorldAwareness = () => { worldStarts++; p.orientationSensor = orientation; orientation.start(); };
     p.disableWorldAwareness = () => { worldStops++; orientation.stop(); };
   }
   p.onLoad();
-  return { p, events, revoked, decoded, canvasCalls, stream, orientation, worldCounts: () => ({ starts: worldStarts, stops: worldStops }), advance(ms) { time += ms; }, counts: () => ({ requests, shots, recognitions, stops, updates }) };
+  return { p, events, revoked, decoded, canvasCalls, stream, orientation, videoPlays: () => videoPlays, worldCounts: () => ({ starts: worldStarts, stops: worldStops }), advance(ms) { time += ms; }, counts: () => ({ requests, shots, recognitions, stops, updates }) };
 }
 
 test('opening the agent automatically previews after ready, without exposing a photo', async t => {
@@ -63,6 +64,54 @@ test('opening the agent automatically previews after ready, without exposing a p
   assert.equal(await r.p.onReady(), true); assert.equal(r.counts().requests, 1); assert.equal(r.p.data.captureState, 'previewing');
   assert.equal(r.p.data.entryHint, '单击拍照，自动识别账单'); assert.equal(r.p.data.message, ''); assert.equal(r.p.data.busy, false);
   r.p.onReady(); r.p.onShow(); assert.equal(r.counts().requests, 1); assert.equal(r.counts().shots, 0);
+  assert.equal(r.videoPlays(), 1);
+});
+
+test('native VideoContext is resolved after preview state has rendered, including deferred views', async t => {
+  let mounted = 0, plays = 0, r;
+  r = page({ deferPreview: true, videoContext: () => {
+    mounted++; assert.ok(r.p.data.previewUrl); assert.ok(r.p.data.previewSession);
+    return { play() { plays++; } };
+  } }); t.after(() => r.p.onUnload());
+  await r.p.onReady(); await flush();
+  assert.equal(mounted, 1); assert.equal(plays, 1); assert.equal(r.counts().shots, 0);
+  assert.equal(r.p.data.previewStatus, '正在启动实时取景…');
+  const id = r.p.data.previewSession;
+  assert.equal(r.p.previewPlaying({ currentTarget: { dataset: { session: id } } }), true);
+  await flush();
+  assert.equal(r.p.data.previewStatus, '实时取景播放中');
+  r.p.onHide(); assert.equal(r.p.mountPreview(id), false); assert.equal(plays, 1);
+});
+
+test('reopening only the live viewfinder releases the old camera and does not capture or recognize', async t => {
+  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady();
+  const id = r.p.data.previewSession;
+  assert.equal(await r.p.restartPreview(), true);
+  assert.notEqual(r.p.data.previewSession, id);
+  assert.equal(r.counts().requests, 2); assert.equal(r.counts().stops, 1);
+  assert.equal(r.counts().shots, 0); assert.equal(r.counts().recognitions, 0);
+  assert.equal(r.videoPlays(), 2);
+});
+
+test('a temple swipe can recover an unconfirmed preview without a stray shutter on keyup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady();
+  t.mock.timers.tick(6000); assert.equal(r.p.data.previewUnconfirmed, true);
+  const swipe = key('ArrowRight'); await r.p.onKeyUp(swipe);
+  assert.equal(swipe.prevented, true); assert.equal(r.counts().requests, 2);
+  await r.p.onKeyUp(key('Enter'));
+  assert.equal(r.counts().shots, 0); assert.equal(r.counts().recognitions, 0);
+  r.p.onKeyDown(key('Enter')); await r.p.onKeyUp(key('Enter'));
+  assert.equal(r.counts().shots, 1); assert.equal(r.counts().recognitions, 1);
+});
+
+test('provider failures are distinguished from missing configuration and retain the captured photo', async t => {
+  const r = page({ recognize: async () => { throw new Error('RECEIPT_PROVIDER_ERROR'); } });
+  t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
+  assert.equal(r.p.data.recognitionState, 'failed');
+  assert.equal(r.p.data.message, 'AI服务商返回错误，原图已保存，请稍后重试');
+  assert.equal(r.p.data.billVisible, false); assert.equal(r.p.data.canRetry, true);
+  assert.ok(r.p.controller.snapshot().photo);
 });
 
 test('the agent launches into capture and declares permission for explicit voice input', async () => {
@@ -79,7 +128,7 @@ test('one explicit activation captures, recognizes and shows the bill without an
   assert.equal(r.events.find(item => typeof item === 'object').options.enableSystemPreview, false);
   assert.equal(r.p.data.billVisible, true); assert.equal(r.p.data.bill.amountText, '1,234.25'); assert.equal(r.p.data.bill.currencySymbol, '¥');
   assert.equal(r.p.data.bill.merchant, '测试商户'); assert.equal(r.p.data.bill.expenseDate, '2026-11-13'); assert.equal(r.p.data.bill.category, '');
-  assert.equal(r.p.controller.snapshot().photo, null); assert.deepEqual(r.p.data.previewItems, []); assert.equal(r.p.data.photoVisible, false);
+  assert.equal(r.p.controller.snapshot().photo, null); assert.equal(r.p.data.previewUrl, ''); assert.equal(r.p.data.photoVisible, false);
   assert.equal(await r.p.capture(), false); r.p.onKeyUp(key('Enter')); assert.equal(r.counts().shots, 1);
   const direction = key('ArrowDown'); r.p.onKeyUp(direction); assert.equal(direction.prevented, true);
   assert.equal(r.p.data.focusedField, ''); assert.equal(r.p.data.selectedAction, 'voice');
@@ -203,7 +252,7 @@ test('a trailing keyup after a fast shutter failure cannot hide the error by reo
 });
 
 test('old video callbacks cannot stop or relabel a new automatic preview', async t => {
-  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); const old = r.p.data.previewItems[0].id;
+  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); const old = r.p.data.previewSession;
   r.p.onHide(); await r.p.onShow(); assert.equal(r.p.previewPlaying({ target: { dataset: { session: old } } }), false);
   assert.equal(r.p.previewError({ target: { dataset: { session: old } }, detail: { message: 'stale' } }), false);
   assert.equal(r.p.data.captureState, 'previewing');

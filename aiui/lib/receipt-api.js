@@ -197,6 +197,8 @@ export function createReceiptApi({ fetchImpl = (...args) => globalThis.fetch(...
       if (response.status === 401 || response.status === 403) forget();
       if (response.body?.error?.code === 'RECEIPT_ARCHIVE_FAILED') throw error('RECEIPT_ARCHIVE_FAILED');
       if (response.status === 503 && response.body?.error?.code === 'RECEIPT_NOT_CONFIGURED') throw error('BACKEND_NOT_CONFIGURED');
+      const providerCode = response.body?.error?.code;
+      if (response.status >= 400 && ['RECEIPT_PROVIDER_CONFIG', 'RECEIPT_PROVIDER_LIMIT', 'RECEIPT_PROVIDER_ERROR', 'RECEIPT_CONNECTION', 'RECEIPT_TIMEOUT', 'RECEIPT_INVALID_RESULT', 'RECEIPT_INCOMPLETE', 'RECEIPT_REFUSED'].includes(providerCode)) throw error(providerCode);
       if (response.status === 413) throw error('IMAGE_TOO_LARGE');
       if (response.status === 415 || response.body?.error?.code === 'RECEIPT_IMAGE_INVALID') throw error('IMAGE_ENCODING_FAILED');
       if (response.body?.error?.code === 'RECEIPT_NOT_FOUND') throw error('RECEIPT_NOT_FOUND');

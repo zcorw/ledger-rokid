@@ -8,6 +8,7 @@ import { presentBill } from '../aiui/lib/bill-presentation.js';
 // selected action. Browser geometry is a local check, not native acceptance.
 const source = await readFile(new URL('../aiui/pages/capture/index.ink', import.meta.url), 'utf8');
 const template = source.slice(source.indexOf('<view class="bill-screen"'), source.indexOf('<view class="{{billVisible'));
+const cameraTemplate = source.slice(source.indexOf('<view class="{{billVisible'), source.indexOf('</page>'));
 assert.ok(template.length > 0, 'the registered capture page must contain the review');
 const styles = source.match(/<style>([\s\S]*?)<\/style>/)[1];
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -58,10 +59,43 @@ async function render({ values, reviewMessage = '', headNavigationMessage = '头
   });
   return bill;
 }
+async function renderCamera(fixture) {
+  renderedCases++;
+  const context = { billVisible: false, bindingState: 'bound', photoVisible: false, authorizationVisible: false, authorizationUrl: '', authorizationCode: '', previewUrl: '', previewSession: 1, previewStatus: '', previewUnconfirmed: false, message: '', entryHint: '单击拍照，自动识别账单', photoMessage: '', canRetry: false, busy: false, ...fixture };
+  const evaluate = expression => new Function(...Object.keys(context), 'return (' + expression + ');')(...Object.values(context));
+  const html = cameraTemplate.replace(/{{([^}]+)}}/g, (_, expression) => escape(evaluate(expression)))
+    .replace(/<(\/?)(?:view)\b/g, '<$1div').replace(/<(\/?)(?:text)\b/g, '<$1span');
+  await page.setContent('<html lang="zh-CN"><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;font-family:sans-serif}*{box-sizing:border-box}button{font-family:inherit}' + styles + '</style>' + html + '</html>');
+  await page.evaluate(() => {
+    for (const element of document.querySelectorAll('[ink\\:if]')) {
+      if (['false', ''].includes(element.getAttribute('ink:if'))) element.remove();
+    }
+    for (const element of document.querySelectorAll('[disabled="false"]')) element.removeAttribute('disabled');
+  });
+}
 try {
   if (output) await mkdir(output, { recursive: true });
   for (const viewport of [{ width: 448, height: 150 }, { width: 480, height: 168 }, { width: 320, height: 240 }, { width: 480, height: 320 }, { width: 640, height: 360 }]) {
     await page.setViewportSize(viewport);
+    for (const fixture of [
+      { name: 'preview-starting', previewUrl: 'blob:synthetic-live-preview', previewStatus: '正在启动实时取景…' },
+      { name: 'preview-playing', previewUrl: 'blob:synthetic-live-preview', previewStatus: '实时取景播放中' },
+      { name: 'preview-unconfirmed', previewUrl: 'blob:synthetic-live-preview', previewStatus: '未收到视频播放反馈，滑动可重开取景', previewUnconfirmed: true },
+      { name: 'photo-recognizing', photoVisible: true, message: '正在识别账单…', busy: true },
+      { name: 'photo-provider-error', photoVisible: true, message: 'AI服务商返回错误，原图已保存，请稍后重试', canRetry: true },
+    ]) {
+      await renderCamera(fixture);
+      const surface = await inside(page.locator(fixture.photoVisible ? '.photo-canvas' : '.viewfinder'));
+      assert.ok(surface.height >= 24, fixture.name + ': camera/photo must remain visible on compact cards');
+      if (!fixture.photoVisible) {
+        await inside(page.locator('.preview-frame')); await inside(page.locator('.preview-status'));
+        assert.equal(await page.locator('video').getAttribute('id'), 'receipt-viewfinder');
+      }
+      await inside(page.locator('.hint'));
+      for (const button of await page.getByRole('button').all()) await inside(button);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, fixture.name + ': camera controls must fit');
+      if (output && ['preview-playing', 'preview-unconfirmed', 'photo-provider-error'].includes(fixture.name)) await page.screenshot({ path: join(output, fixture.name + '-' + viewport.width + 'x' + viewport.height + '.png') });
+    }
     for (const fixture of cases) {
       const bill = await render(fixture);
       assert.deepEqual(await page.locator('.field-label').allTextContents(), ['商户：', '金额：', '分类：', '时间：', '币种：', '账户：', '备注：']);
@@ -223,5 +257,5 @@ try {
       }
     }
   }
-  console.log(`Native review: ${renderedCases} geometry cases passed, including field focus, scoped choices, sensor feedback and manual voice on compact cards.`);
+  console.log(`Native capture/review: ${renderedCases} geometry cases passed, including live preview, provider failures, field focus, scoped choices, sensor feedback and manual voice on compact cards.`);
 } finally { await browser.close(); }

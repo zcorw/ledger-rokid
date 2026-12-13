@@ -44,9 +44,9 @@ test('close releases references and prevents late notifications or new capture',
   const pending = c.capture(); c.close(); const before = notifications;
   resolve(image()); assert.equal(await pending, false); assert.equal(notifications, before); assert.equal(await c.capture(), false); assert.equal(c.snapshot().photo, null);
 });
-test('manifest declares capture and explicit voice input; lifecycle clears active resources', () => {
+test('manifest declares camera permission; lifecycle clears active resources', () => {
   const app = JSON.parse(readFileSync(new URL('../aiui/app.json', import.meta.url)));
-  assert.deepEqual(app.permissions, ['CAMERA', 'RECORD_AUDIO']);
+  assert.deepEqual(app.permissions, ['CAMERA']);
   const page = readFileSync(new URL('../aiui/pages/capture/index.ink', import.meta.url), 'utf8');
   const script = page.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*;$/gm, '').replace('export default', 'return');
   const definition = new Function('wx', 'createViewfinderController', script)({}, createViewfinderController);

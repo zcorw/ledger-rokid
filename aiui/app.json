@@ -5,8 +5,7 @@
     "pages/capture/index"
   ],
   "permissions": [
-    "CAMERA",
-    "RECORD_AUDIO"
+    "CAMERA"
   ],
   "window": {
     "navigationBarTitleText": "账单拍摄",

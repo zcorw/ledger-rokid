@@ -95,7 +95,10 @@ test('confirmation uses the existing grant, checks capabilities and queries an o
 });
 test('entry binding restores a saved grant without a pairing request or phone code', async () => {
   const f = fixture({ store: memoryStore(saved()) });
+  assert.equal(f.api.hasSavedAuthorization(), true);
   assert.equal(await f.api.authorize(), true); assert.equal(f.calls.length, 0); assert.deepEqual(f.states, []); assert.equal(f.encoded.length, 0);
+  assert.equal(fixture().api.hasSavedAuthorization(), false);
+  f.api.close(); assert.equal(f.api.hasSavedAuthorization(), false);
 });
 test('cancelling entry binding stops polling without saving a credential or uploading', async () => {
   const controller = new AbortController(), store = memoryStore();
@@ -212,4 +215,37 @@ test('closing during a late unauthorized response does not erase authorization s
   while (!requested) await new Promise(resolve => setImmediate(resolve));
   f.api.close(); body.enqueue(new TextEncoder().encode('{"error":{"code":"DEVICE_UNAUTHORIZED"}}')); body.close();
   await assert.rejects(run, /CANCELLED/); assert.ok(store.read());
+});
+
+test('discardReceipt calls DELETE /receipts/{id}, handles 204/404/409/401 and rejects invalid IDs', async () => {
+  const id = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';
+  const store = memoryStore(saved());
+  let mode = '204';
+  const f = fixture({
+    store,
+    fetch: async (url, options) => {
+      assert.equal(options.method, 'DELETE');
+      assert.equal(url, prefix + '/receipts/' + id);
+      assert.equal(options.headers.Authorization, 'Bearer ' + 's'.repeat(43));
+      if (mode === '204') return new Response(null, { status: 204 });
+      if (mode === 'already-gone') return json({ error: { code: 'RECEIPT_NOT_FOUND', message: '单据不存在' } }, 404);
+      if (mode === 'missing-route') return json({ detail: 'Not Found' }, 404);
+      if (mode === 'linked') return json({ error: { code: 'RECEIPT_ALREADY_LINKED', message: '已入账' } }, 409);
+      if (mode === '401') return json({ error: { code: 'DEVICE_UNAUTHORIZED' } }, 401);
+      return json({ error: { code: 'SERVER_ERROR' } }, 500);
+    },
+  });
+  await assert.rejects(f.api.discardReceipt(''), /RECEIPT_ID_REQUIRED/);
+  await assert.rejects(f.api.discardReceipt('not-a-uuid'), /RECEIPT_ID_REQUIRED/);
+  assert.deepEqual(await f.api.discardReceipt(id), { discarded: true });
+  mode = 'already-gone';
+  assert.deepEqual(await f.api.discardReceipt(id), { discarded: true });
+  mode = 'missing-route';
+  await assert.rejects(f.api.discardReceipt(id), /DISCARD_ENDPOINT_UNAVAILABLE/);
+  mode = 'linked';
+  await assert.rejects(f.api.discardReceipt(id), /RECEIPT_ALREADY_LINKED/);
+  assert.ok(store.read());
+  mode = '401';
+  await assert.rejects(f.api.discardReceipt(id), /AUTH_REQUIRED/);
+  assert.equal(store.read(), null);
 });

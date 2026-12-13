@@ -93,10 +93,14 @@ an error and allows retry with the same photo, without an extra exposure.
    the actual returned bill with a large amount
    and currency symbol. Confirm amount, date, merchant and currency against the receipt.
 4. Repeat taps and key callbacks during exposure and recognition. Verify one
-   exposure and one recognition operation. Capture uses high-quality `default`
-   mode to preserve the full field of view. Compare all four preview/photo edges
-   and check that the complete receipt remains visible and readable; matching
-   framing still requires verification on the glasses.
+   exposure and one recognition operation. On `AIUI/0.21 (YodaOS Sprite; arm64-v8a) Ink/0.21.0-rc.20261126072026`,
+   lexical `ImageCapture` is available while `globalThis.ImageCapture`, `Canvas`
+   and `OffscreenCanvas` are undefined; shutter calls `new ImageCapture(track).takePhoto()`
+   directly on the active 4:3 (`1440×1080 @ 15fps`) live track after an 800ms AE
+   warmup guard, returning an `image/jpeg` Blob with 100% preview FOV alignment
+   and falling back to `wx.media.createCameraContext().takePhoto({ quality: 'high', mode: 'default', enableSystemPreview: false })`
+   only when `ImageCapture` is absent. Compare all four preview/photo edges and
+   check that the complete receipt remains visible and readable on the glasses.
 5. Exit/background during binding, permission acquisition, exposure and recognition. Return
    and verify a fresh preview with no stale image or bill. Camera privacy
    indicators must turn off on exit.

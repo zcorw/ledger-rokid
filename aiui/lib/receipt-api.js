@@ -82,7 +82,7 @@ export function createReceiptApi({ fetchImpl = (...args) => globalThis.fetch(...
       const response = await fetchImpl(base + path, { ...options, credentials: 'omit', redirect: 'error', cache: 'no-store', timeout, signal: controller.signal });
       active(signal);
       if (response.redirected || (response.url && new URL(response.url).href !== base + path)) throw error('BACKEND_REDIRECT');
-      const body = await boundedJson(response, controller.signal, maxResponseBytes);
+      const body = response.status === 204 ? null : await boundedJson(response, controller.signal, maxResponseBytes);
       active(signal);
       const receiptId = response.headers?.get?.('X-Receipt-Id');
       return { status: response.status, body, ...(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receiptId || '') ? { receiptId } : {}) };
@@ -186,9 +186,32 @@ export function createReceiptApi({ fetchImpl = (...args) => globalThis.fetch(...
       if (response.status !== 200) throw error(response.body?.error?.code || 'CORRECTION_FAILED');
       return response.body;
     },
+    hasSavedAuthorization() {
+      if (closed) return false;
+      try {
+        restore();
+        if (!valid(credential)) return false;
+        persist();
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async authorize({ signal } = {}) {
       await authorized(signal); active(signal);
       return true;
+    },
+    async discardReceipt(receiptId, { signal } = {}) {
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receiptId || '')) throw error('RECEIPT_ID_REQUIRED');
+      const token = await authorized(signal); active(signal);
+      const response = await request('/receipts/' + encodeURIComponent(receiptId), { method: 'DELETE', signal, headers: { Authorization: 'Bearer ' + token } });
+      if (response.status === 401 || response.status === 403) { forget(); throw error('AUTH_REQUIRED'); }
+      if (response.status === 204) return { discarded: true };
+      const code = response.body?.error?.code;
+      if (response.status === 404 && code === 'RECEIPT_NOT_FOUND') return { discarded: true };
+      if (response.status === 404) throw error('DISCARD_ENDPOINT_UNAVAILABLE');
+      if (response.status === 409 && code === 'RECEIPT_ALREADY_LINKED') throw error('RECEIPT_ALREADY_LINKED');
+      throw error(code || 'DISCARD_FAILED');
     },
     async recognize(photo, { signal } = {}) {
       const token = await authorized(signal); active(signal);

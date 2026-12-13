@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareReceiptImage, MAX_RECEIPT_BYTES } from '../aiui/lib/receipt-image.js';
+import { prepareReceiptImage, encodeFrameToJpeg, readImageBlob, MAX_RECEIPT_BYTES } from '../aiui/lib/receipt-image.js';
 const photo = (mimeType = 'image/webp', length = 3) => ({ data: new ArrayBuffer(length), mimeType });
 function fixture({ width = 2016, height = 1512, blob = new Blob(['jpeg'], { type: 'image/jpeg' }), decode } = {}) {
   const calls = []; let closes = 0;
@@ -33,4 +33,37 @@ test('failed, oversized and cancelled conversions close decoded pixels and never
   const controller = new AbortController(), f = fixture({ decode: bitmap => { controller.abort(); return bitmap; } });
   await assert.rejects(prepareReceiptImage(photo(), { runtime: f.runtime, signal: controller.signal }), /CANCELLED/); assert.equal(f.closes(), 1); assert.equal(f.calls.length, 1);
   await assert.rejects(prepareReceiptImage(photo(), { runtime: {} }), /IMAGE_ENCODING_UNSUPPORTED/);
+});
+test('encodeFrameToJpeg encodes a grabbed video frame as JPEG via Canvas or OffscreenCanvas', async () => {
+  const f = fixture({ width: 1280, height: 720, blob: new Blob(['jpg-frame'], { type: 'image/jpeg' }) });
+  const encoded = await encodeFrameToJpeg({ width: 1280, height: 720 }, { runtime: { OffscreenCanvas: f.runtime.Canvas }, quality: 0.9 });
+  assert.equal(encoded.mimeType, 'image/jpeg');
+  assert.equal(new TextDecoder().decode(encoded.data), 'jpg-frame');
+  assert.deepEqual(f.calls[0], ['canvas', 1280, 720]);
+  assert.deepEqual(f.calls.at(-1), ['encode', { type: 'image/jpeg', quality: 0.9 }]);
+  await assert.rejects(encodeFrameToJpeg({ width: 0, height: 720 }, { runtime: f.runtime }), /INVALID_FRAME/);
+  await assert.rejects(encodeFrameToJpeg({ width: 1280, height: 720 }, { runtime: {} }), /IMAGE_ENCODING_UNSUPPORTED/);
+});
+test('readImageBlob validates JPEG/PNG Blobs, enforces size limits and handles cancellation', async () => {
+  const jpeg = await readImageBlob(new Blob(['live-jpg'], { type: 'image/jpeg' }));
+  assert.equal(jpeg.mimeType, 'image/jpeg');
+  assert.equal(new TextDecoder().decode(jpeg.data), 'live-jpg');
+
+  const png = await readImageBlob(new Blob(['live-png'], { type: 'image/png' }));
+  assert.equal(png.mimeType, 'image/png');
+  assert.equal(new TextDecoder().decode(png.data), 'live-png');
+
+  const jpgAlias = await readImageBlob(new Blob(['alias'], { type: 'image/jpg' }));
+  assert.equal(jpgAlias.mimeType, 'image/jpeg');
+
+  await assert.rejects(readImageBlob(null), /INVALID_PHOTO/);
+  await assert.rejects(readImageBlob(new Blob([], { type: 'image/jpeg' })), /INVALID_PHOTO/);
+  await assert.rejects(readImageBlob(new Blob(['webp'], { type: 'image/webp' })), /INVALID_PHOTO/);
+  await assert.rejects(readImageBlob(new Blob(['txt'], { type: 'text/plain' })), /INVALID_PHOTO/);
+  await assert.rejects(readImageBlob({ type: 'image/jpeg', size: MAX_RECEIPT_BYTES + 1, async arrayBuffer() { return new ArrayBuffer(1); } }), /IMAGE_TOO_LARGE/);
+  await assert.rejects(readImageBlob({ type: 'image/jpeg', async arrayBuffer() { return new ArrayBuffer(MAX_RECEIPT_BYTES + 1); } }), /IMAGE_TOO_LARGE/);
+
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(readImageBlob(new Blob(['x'], { type: 'image/jpeg' }), { signal: controller.signal }), /CANCELLED/);
 });

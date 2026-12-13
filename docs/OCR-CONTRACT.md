@@ -2,7 +2,7 @@
 
 The paired backend adds `GET /review-options` (version 1; complete categories, enabled currencies and active owned accounts) and optional `targetField` on `POST /review-correction`. Scoped replies add `fieldOutcome`: `matched`, `unchanged`, `ambiguous` or `unmatched`. Client/server both enforce the field boundary. Enumerated fields use exact normalized labels/aliases, unique contained names, then conservative text similarity (at least 0.72 with a 0.15 lead); close competitors/negations require clarification. This is not general phonetic/semantic matching. Free fields use the existing model with an explicit target; other returned fields are discarded. There are no financial writes. Choices stay in memory and clear on hide/exit. Deploy this backend increment before installing the native package; unavailable/invalid choices fail explicitly. Existing requests without a target retain their earlier behavior.
 
-The recognition response remains the same five-field contract. Review corrections, versioned drafts, opt-in accounting and minimal-journal recovery are separate additions described in [the review workflow](REVIEW-WORKFLOW.md); they do not mount the old isolated authorization experiment.
+The recognition response carries the five required fields (`amount`, `expenseDate`, `currencyCode`, `merchant`, `warnings`) plus three optional history-autofill string fields (`category`, `accountId`, `accountName`, defaulting to `""` when omitted or null for older servers; `accountId` must be a valid UUID when non-empty, `category` must be a valid non-`uncategorized` key). Review corrections, versioned drafts, opt-in accounting and minimal-journal recovery are separate additions described in [the review workflow](REVIEW-WORKFLOW.md); they do not mount the old isolated authorization experiment.
 
 `aiui/lib/receipt-candidate.js` is a pure adapter used by the native agent's
 real recognition controller and the independent browser chain.
@@ -35,7 +35,10 @@ This adapter is not a provider-response parser or a retry mechanism.
 
 The agent uses HTTPS /api/v1/receipt-devices with phone-approved, receipt-only
 device grants. POST /pairings starts authorization, POST /pairings/token polls,
-and POST /receipt-recognition accepts a bearer grant plus X-Receipt-Upload: 1.
+POST /receipt-recognition accepts a bearer grant plus X-Receipt-Upload: 1, and
+DELETE /receipts/{receiptId} deletes an unlinked recognized receipt when the
+user explicitly selects Discard (放弃) on the glasses (returning 204 No Content,
+or 409 RECEIPT_ALREADY_LINKED if already linked to an expense).
 The page calls receiptApi.authorize() at entry, before requesting the camera.
 Without a saved grant, phone binding must finish before preview/capture; this
 operation does not encode or upload a photo. With a saved grant it makes no

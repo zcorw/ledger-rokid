@@ -7,6 +7,9 @@ import { createPhotoDisplayController } from '../aiui/lib/photo-display.js';
 import { createReceiptRecognitionController } from '../aiui/lib/receipt-recognition.js';
 import { createReceiptCredentialStore } from '../aiui/lib/receipt-credential-store.js';
 import { presentBill } from '../aiui/lib/bill-presentation.js';
+import { createVoiceReview } from '../aiui/lib/voice-review.js';
+import { scopeFieldResult } from '../aiui/lib/field-review.js';
+import { createDraftSaver } from '../aiui/lib/receipt-draft.js';
 const source = await readFile(new URL('../aiui/pages/capture/index.ink', import.meta.url), 'utf8');
 const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*;$/gm, '').replace('export default', 'return');
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
@@ -15,9 +18,9 @@ const result = (receiptId = DEFAULT_RECEIPT_ID) => ({ status: 200, receiptId, bo
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function key(code, repeat = false) { return { code, repeat, prevented: false, preventDefault() { this.prevented = true; } }; }
 function page(overrides = {}) {
-  let requests = 0, shots = 0, grabShots = 0, nativeShots = 0, recognitions = 0, discards = 0, stops = 0, updates = 0, urlCount = 0, time = 1000, videoPlays = 0;
+  let requests = 0, shots = 0, grabShots = 0, nativeShots = 0, recognitions = 0, discards = 0, corrections = 0, draftSaves = 0, stops = 0, updates = 0, urlCount = 0, time = 1000, videoPlays = 0;
   let configuredAeWarmupMs = null;
-  const events = [], revoked = [], decoded = [], canvasCalls = [], streams = [], nativeOptions = [], streamConstraints = [], discardedIds = [];
+  const events = [], revoked = [], decoded = [], canvasCalls = [], streams = [], nativeOptions = [], streamConstraints = [], discardedIds = [], correctionCalls = [], savedDraftPayloads = [];
   function stream() {
     const track = { readyState: 'live', stop() { stops++; this.readyState = 'ended'; events.push('stop'); } };
     const value = { getTracks: () => [track], getVideoTracks: () => [track] }; streams.push(value); return value;
@@ -56,6 +59,9 @@ function page(overrides = {}) {
     Blob, createImageBitmap: async blob => { decoded.push(blob); return overrides.decode ? overrides.decode(blob) : { width: 1080, height: 1440, close() {} }; },
   };
   const lexicalImageCapture = overrides.lexicalImageCaptureOnly ? MockImageCapture : undefined;
+  const MockSpeech = overrides.speechFactory ? class { constructor() { return overrides.speechFactory(); } } : undefined;
+  const lexicalSpeech = overrides.lexicalSpeechOnly ? MockSpeech : undefined;
+  if (!overrides.lexicalSpeechOnly && MockSpeech) environment.SpeechRecognition = MockSpeech;
   if (overrides.missingURL) environment.URL = {};
   const wx = {
     media: overrides.missingCamera ? {} : {
@@ -77,14 +83,25 @@ function page(overrides = {}) {
     discards++; discardedIds.push(receiptId);
     return overrides.discardReceipt ? overrides.discardReceipt(receiptId, options) : { discarded: true };
   };
+  const correct = async (values, transcript, options) => {
+    corrections++; correctionCalls.push({ values, transcript, targetField: options?.targetField });
+    if (overrides.correct) return overrides.correct(values, transcript, options);
+    return { values: { ...values, note: '整理后：' + transcript }, changedFields: ['note'], warnings: [], fieldOutcome: 'matched' };
+  };
+  const saveDraft = async (payload, options) => {
+    draftSaves++; savedDraftPayloads.push(payload);
+    if (overrides.saveDraft) return overrides.saveDraft(payload, options);
+    return { receiptId: payload.receiptId, revision: payload.expectedRevision + 1, values: payload.values, requestKey: payload.requestKey, saved: true };
+  };
+  const getDraft = async (receiptId, options) => overrides.getDraft ? overrides.getDraft(receiptId, options) : { receiptId, revision: 0, values: null, requestKey: null, saved: false };
   const apiFactory = options => ({
     authorize: callOptions => { overrides.authorization?.(options.notifyAuthorization); return overrides.authorize ? overrides.authorize(callOptions) : Promise.resolve(true); },
-    recognize, discardReceipt, close: () => overrides.close?.(), ...overrides.api,
+    recognize, discardReceipt, correct, saveDraft, getDraft, close: () => overrides.close?.(), ...overrides.api,
   });
-  const p = new Function('wx', 'createViewfinderController', 'encodeFrameToJpeg', 'readImageBlob', 'createPhotoDisplayController', 'createReceiptRecognitionController', 'createReceiptApi', 'createReceiptCredentialStore', 'presentBill', 'ImageCapture', 'globalThis', 'Date', 'console', script)(wx, options => { configuredAeWarmupMs = options.aeWarmupMs; return createViewfinderController({ ...options, now: () => time, aeWarmupMs: overrides.aeWarmupMs ?? 0 }); }, encodeFrameToJpeg, readImageBlob, createPhotoDisplayController, createReceiptRecognitionController, apiFactory, createReceiptCredentialStore, presentBill, lexicalImageCapture, environment, { now: () => time }, overrides.hostConsole || { log() {} });
+  const p = new Function('wx', 'createViewfinderController', 'encodeFrameToJpeg', 'readImageBlob', 'createPhotoDisplayController', 'createReceiptRecognitionController', 'createReceiptApi', 'createReceiptCredentialStore', 'presentBill', 'createVoiceReview', 'scopeFieldResult', 'createDraftSaver', 'ImageCapture', 'SpeechRecognition', 'globalThis', 'Date', 'console', script)(wx, options => { configuredAeWarmupMs = options.aeWarmupMs; return createViewfinderController({ ...options, now: () => time, aeWarmupMs: overrides.aeWarmupMs ?? 0 }); }, encodeFrameToJpeg, readImageBlob, createPhotoDisplayController, createReceiptRecognitionController, apiFactory, createReceiptCredentialStore, presentBill, createVoiceReview, scopeFieldResult, createDraftSaver, lexicalImageCapture, lexicalSpeech, environment, { now: () => time }, overrides.hostConsole || { log() {} });
   p.setData = function(value, callback) { const apply = () => { updates++; Object.assign(this.data, value); callback?.call(this); }; if ((overrides.deferBill && value.billVisible === true) || (overrides.deferPreview && Object.hasOwn(value, 'previewUrl'))) queueMicrotask(apply); else apply(); };
   p.onLoad();
-  return { p, events, revoked, decoded, canvasCalls, stream, nativeOptions, streamConstraints, discardedIds, configuredAeWarmupMs: () => configuredAeWarmupMs, videoPlays: () => videoPlays, advance(ms) { time += ms; }, counts: () => ({ requests, shots, grabShots, nativeShots, recognitions, discards, stops, updates }) };
+  return { p, events, revoked, decoded, canvasCalls, stream, nativeOptions, streamConstraints, discardedIds, correctionCalls, savedDraftPayloads, configuredAeWarmupMs: () => configuredAeWarmupMs, videoPlays: () => videoPlays, advance(ms) { time += ms; }, counts: () => ({ requests, shots, grabShots, nativeShots, recognitions, discards, corrections, draftSaves, stops, updates }) };
 }
 
 test('opening the agent automatically previews after ready, without exposing a photo', async t => {
@@ -173,10 +190,10 @@ test('provider failures are distinguished from missing configuration and retain 
   assert.ok(r.p.controller.snapshot().photo);
 });
 
-test('the agent launches into capture and declares only CAMERA permission without voice editing', async () => {
+test('the agent launches into capture and declares CAMERA and RECORD_AUDIO permissions for voice notes', async () => {
   const config = JSON.parse(await readFile(new URL('../aiui/app.json', import.meta.url), 'utf8'));
-  assert.deepEqual(config.pages, ['pages/capture/index']); assert.deepEqual(config.permissions, ['CAMERA']);
-  assert.doesNotMatch(source, /语音修改|草稿|headNavigation|voiceEdit/);
+  assert.deepEqual(config.pages, ['pages/capture/index']); assert.deepEqual(config.permissions, ['CAMERA', 'RECORD_AUDIO']);
+  assert.doesNotMatch(source, /语音修改|headNavigation|submitBill/);
 });
 
 test('one explicit activation captures, recognizes and displays read-only bill with confirm/discard actions', async t => {
@@ -238,7 +255,7 @@ test('10 seconds of inactivity automatically records as unposted receipt and ret
   assert.equal(r.counts().requests, 2);
 });
 
-test('temple swipe switches between confirm and discard, deduplicates axis aliases and resets 10s inactivity timer', async t => {
+test('temple swipe cycles confirm, note and discard, deduplicates axis aliases and resets 10s inactivity timer', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
   for (let i = 0; i < 7; i++) t.mock.timers.tick(1000);
@@ -246,13 +263,20 @@ test('temple swipe switches between confirm and discard, deduplicates axis alias
   const swipe = key('ArrowRight');
   r.p.onKeyUp(swipe);
   assert.equal(swipe.prevented, true);
-  assert.equal(r.p.data.selectedAction, 'discard');
+  assert.equal(r.p.data.selectedAction, 'note');
   assert.equal(r.p.data.resultCountdown, 10);
   // Axis alias within 200ms is ignored.
   r.advance(20);
   r.p.onKeyUp(key('ArrowDown'));
+  assert.equal(r.p.data.selectedAction, 'note');
+  // Next swipe moves to discard.
+  r.advance(250);
+  r.p.onKeyUp(key('ArrowRight'));
   assert.equal(r.p.data.selectedAction, 'discard');
-  // Another swipe after 250ms switches back to confirm.
+  // Swiping left returns to note, then confirm.
+  r.advance(250);
+  r.p.onKeyUp(key('ArrowLeft'));
+  assert.equal(r.p.data.selectedAction, 'note');
   r.advance(250);
   r.p.onKeyUp(key('ArrowLeft'));
   assert.equal(r.p.data.selectedAction, 'confirm');
@@ -261,7 +285,7 @@ test('temple swipe switches between confirm and discard, deduplicates axis alias
 test('discarding deletes the receipt from Flow Ledger, stops auto-confirm and reopens preview', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
-  r.p.onKeyUp(key('ArrowRight'));
+  r.p.onKeyUp(key('ArrowLeft'));
   assert.equal(r.p.data.selectedAction, 'discard');
   r.p.onKeyDown(key('Enter'));
   assert.equal(await r.p.onKeyUp(key('Enter')), true);
@@ -274,6 +298,124 @@ test('discarding deletes the receipt from Flow Ledger, stops auto-confirm and re
   assert.equal(r.p.data.billVisible, false);
   assert.equal(r.p.data.captureState, 'previewing');
   assert.equal(r.counts().requests, 2);
+});
+
+const spoken = (...parts) => ({ results: parts.map(([transcript, isFinal = true]) => Object.assign([{ transcript }], { isFinal })) });
+
+test('voice note button records via lexical SpeechRecognition, pauses countdown, organizes note via AI and saves draft to Flow Ledger', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const speech = { starts: 0, stops: 0, aborts: 0, start() { this.starts++; }, stop() { this.stops++; }, abort() { this.aborts++; } };
+  const r = page({
+    lexicalSpeechOnly: true,
+    speechFactory: () => speech,
+    correct: async values => ({
+      values: { ...values, amount: '9999', note: '团队聚餐报销' },
+      changedFields: ['amount', 'note'],
+      warnings: [],
+      fieldOutcome: 'matched',
+    }),
+  });
+  t.after(() => r.p.onUnload());
+  await r.p.onReady(); await r.p.capture();
+  // Move focus from confirm -> note and press Enter.
+  r.p.onKeyUp(key('ArrowRight'));
+  assert.equal(r.p.data.selectedAction, 'note');
+  r.p.onKeyDown(key('Enter'));
+  const voiceRun = r.p.onKeyUp(key('Enter'));
+  assert.equal(speech.starts, 1);
+  assert.equal(r.p.data.voiceActive, true);
+  assert.equal(r.p.data.voiceState, 'listening');
+  assert.equal(r.p.data.selectedAction, 'stop');
+  // Countdown is paused while recording: advancing 15s must not auto-confirm.
+  for (let i = 0; i < 15; i++) t.mock.timers.tick(1000);
+  assert.equal(r.p.data.billVisible, true);
+  assert.equal(r.p.data.voiceActive, true);
+  // Live interim + final speech updates transcript without submitting early.
+  speech.onresult(spoken(['和同事一起吃的团队聚餐', false]));
+  assert.equal(r.p.data.voiceTranscript, '和同事一起吃的团队聚餐');
+  assert.equal(r.counts().corrections, 0);
+  // Manual stop flushes final transcript.
+  r.advance(1000);
+  r.p.onKeyDown(key('Enter'));
+  assert.equal(r.p.onKeyUp(key('Enter')), true);
+  assert.equal(speech.stops, 1);
+  assert.equal(r.p.data.voiceState, 'stopping');
+  speech.onresult(spoken(['和同事一起吃的团队聚餐，要走报销', true]));
+  speech.onend();
+  await voiceRun;
+  await flush();
+  // AI correction is scoped strictly to note (amount tampering ignored) and persisted via saveDraft.
+  assert.equal(r.counts().corrections, 1);
+  assert.equal(r.correctionCalls[0].targetField, 'note');
+  assert.equal(r.counts().draftSaves, 1);
+  assert.equal(r.savedDraftPayloads[0].receiptId, DEFAULT_RECEIPT_ID);
+  assert.equal(r.savedDraftPayloads[0].values.note, '团队聚餐报销');
+  assert.equal(r.savedDraftPayloads[0].values.amount, '1234.25');
+  assert.equal(r.p.data.voiceActive, false);
+  assert.equal(r.p.data.bill.note, '团队聚餐报销');
+  assert.equal(r.p.data.bill.amountText, '1,234.25');
+  assert.equal(r.p.data.resultNotice, '备注已写入：团队聚餐报销');
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.equal(r.p.data.selectedAction, 'confirm');
+  assert.equal(r.p.data.resultCountdown, 10);
+});
+
+test('cancelling voice note via Backspace or Cancel returns to result screen without modifying note or leaving page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const speech = { starts: 0, stops: 0, aborts: 0, start() { this.starts++; }, stop() { this.stops++; }, abort() { this.aborts++; } };
+  const r = page({ speechFactory: () => speech });
+  t.after(() => r.p.onUnload());
+  await r.p.onReady(); await r.p.capture();
+  const voiceRun = r.p.startVoiceNote();
+  assert.equal(r.p.data.voiceActive, true);
+  const back = key('Backspace');
+  r.p.onKeyUp(back);
+  assert.equal(back.prevented, true);
+  await voiceRun;
+  assert.equal(speech.aborts, 1);
+  assert.equal(r.p.data.billVisible, true);
+  assert.equal(r.p.data.voiceActive, false);
+  assert.equal(r.p.data.bill.note, '');
+  assert.equal(r.counts().corrections, 0);
+  assert.equal(r.counts().draftSaves, 0);
+  assert.match(r.p.data.resultMessage, /已取消语音备注/);
+});
+
+test('if saving the AI-organized note fails, clicking confirm retries saving before returning to preview', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let saveAttempts = 0;
+  const speech = { start() {}, stop() {}, abort() {} };
+  const r = page({
+    speechFactory: () => speech,
+    saveDraft: async payload => {
+      if (++saveAttempts === 1) throw new Error('NETWORK_ERROR');
+      return { receiptId: payload.receiptId, revision: 1, values: payload.values, requestKey: payload.requestKey, saved: true };
+    },
+  });
+  t.after(() => r.p.onUnload());
+  await r.p.onReady(); await r.p.capture();
+  const voiceRun = r.p.startVoiceNote();
+  r.advance(1000);
+  r.p.stopVoiceNote();
+  speech.onresult(spoken(['买咖啡', true]));
+  speech.onend();
+  await voiceRun;
+  await flush();
+  assert.equal(r.p.data.bill.note, '整理后：买咖啡');
+  assert.equal(r.p.data.resultState, 'failed');
+  assert.match(r.p.data.resultMessage, /写入知产失败/);
+  // Auto-confirm stays paused while failed.
+  for (let i = 0; i < 15; i++) t.mock.timers.tick(1000);
+  assert.equal(r.p.data.billVisible, true);
+  // Clicking confirm retries saveDraft and succeeds.
+  r.advance(1000);
+  assert.equal(await r.p.confirmResult(), true);
+  assert.equal(saveAttempts, 2);
+  assert.equal(r.p.data.resultState, 'confirmed');
+  assert.match(r.p.data.resultMessage, /备注已保存/);
+  t.mock.timers.tick(1200);
+  await flush();
+  assert.equal(r.p.data.captureState, 'previewing');
 });
 
 test('discard failure pauses auto-confirm, displays actionable error and allows retry or confirm', async t => {

@@ -16,14 +16,14 @@ const browser = await chromium.launch({ executablePath: process.env.REVIEW_CHROM
 const page = await browser.newPage();
 const output = process.env.REVIEW_SCREENSHOT_DIR;
 let renderedCases = 0;
-const normal = { amount: '972', currencyCode: 'JPY', merchant: 'SEIYU', expenseDate: '2026-11-17', category: '', accountName: '' };
+const normal = { amount: '972', currencyCode: 'JPY', merchant: 'SEIYU', expenseDate: '2026-11-17', category: '', accountName: '', note: '' };
 const cases = [
   { name: 'normal', values: normal, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
-  { name: 'autofill', values: { amount: '880', currencyCode: 'JPY', merchant: 'LAWSON 渋谷店', expenseDate: '2026-11-18', category: 'groceries', accountName: '常用支付卡' }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '已参考过往近似单据（lawson渋谷店）补全币种、分类、支付账户，请对照原图核对。' },
+  { name: 'autofill-with-note', values: { amount: '880', currencyCode: 'JPY', merchant: 'LAWSON 渋谷店', expenseDate: '2026-11-18', category: 'groceries', accountName: '常用支付卡', note: '团队聚餐报销' }, selectedAction: 'note', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '备注已写入：团队聚餐报销' },
   { name: 'discard-selected', values: normal, selectedAction: 'discard', resultState: 'pending', resultMessage: '8秒后自动记为未入账单据', resultNotice: '' },
   { name: 'empty', values: {}, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
   { name: 'amount-only', values: { amount: '972' }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
-  { name: 'long', values: { amount: '99999999999999.123456', currencyCode: 'CAD', merchant: '很长的测试商户'.repeat(15), expenseDate: '2026-11-17', category: 'food', accountName: '很长的测试账户名称'.repeat(8) }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '已参考过往近似单据（很长的测试商户）补全币种、分类、支付账户，请对照原图核对。' },
+  { name: 'long', values: { amount: '99999999999999.123456', currencyCode: 'CAD', merchant: '很长的测试商户'.repeat(15), expenseDate: '2026-11-17', category: 'food', accountName: '很长的测试账户名称'.repeat(8), note: '很长的测试备注内容'.repeat(8) }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '已参考过往近似单据（很长的测试商户）补全币种、分类、支付账户，请对照原图核对。' },
   { name: 'merchant-cjk', values: { ...normal, merchant: '西友東京店' }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
   { name: 'merchant-mixed', values: { ...normal, merchant: 'SEIYU 西友・東京店' }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
   { name: 'merchant-latin-long', values: { ...normal, merchant: 'W'.repeat(149) + 'U' }, selectedAction: 'confirm', resultState: 'pending', resultMessage: '10秒后自动记为未入账单据', resultNotice: '' },
@@ -31,16 +31,20 @@ const cases = [
   { name: 'discarding', values: normal, selectedAction: 'discard', resultState: 'discarding', resultMessage: '正在放弃并从知产删除…', resultNotice: '' },
   { name: 'discard-error', values: normal, selectedAction: 'discard', resultState: 'failed', resultMessage: '后端尚未部署放弃接口，请更新后端后重试', resultNotice: '' },
 ];
+const voiceCases = [
+  { name: 'voice-listening', voiceState: 'listening', selectedAction: 'stop', resultMessage: '说完后点击「结束收音」', voiceTranscript: '和同事一起吃的午饭，明天走报销' },
+  { name: 'voice-correcting', voiceState: 'correcting', selectedAction: 'cancel', resultMessage: '正在由AI整理备注…', voiceTranscript: '和同事一起吃的午饭，明天走报销，额外再补充一段很长的语音说明'.repeat(3) },
+];
 const inside = async locator => {
   const box = await locator.boundingBox(), viewport = page.viewportSize();
   assert.ok(box && box.width > 0 && box.height > 0);
   assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 0.5 && box.y + box.height <= viewport.height + 0.5, await locator.getAttribute('class'));
   return box;
 };
-async function render({ values, selectedAction = 'confirm', resultState = 'pending', resultMessage = '10秒后自动记为未入账单据', resultNotice = '' }) {
+async function render({ values = normal, selectedAction = 'confirm', resultState = 'pending', resultMessage = '10秒后自动记为未入账单据', resultNotice = '', voiceActive = false, voiceState = 'idle', voiceTranscript = '' }) {
   renderedCases++;
   const bill = presentBill(values);
-  const context = { bill, billVisible: true, selectedAction, resultState, resultMessage, resultNotice };
+  const context = { bill, billVisible: true, selectedAction, resultState, resultMessage, resultNotice, voiceActive, voiceState, voiceTranscript, voiceScrollTop: voiceTranscript.length * 30 };
   const evaluate = expression => new Function(...Object.keys(context), 'return (' + expression + ');')(...Object.values(context));
   const html = template.replace(/{{([^}]+)}}/g, (_, expression) => escape(evaluate(expression)))
     .replace(/<(\/?)(?:view|scroll-view)\b/g, '<$1div').replace(/<(\/?)(?:text)\b/g, '<$1span');
@@ -96,7 +100,7 @@ try {
     }
     for (const fixture of cases) {
       const bill = await render(fixture);
-      assert.deepEqual(await page.locator('.field-label').allTextContents(), ['商户：', '金额：', '分类：', '时间：', '币种：', '账户：']);
+      assert.deepEqual(await page.locator('.field-label').allTextContents(), ['商户：', '金额：', '分类：', '时间：', '币种：', '账户：', '备注：']);
       for (const label of await page.locator('.field-label').all()) await inside(label);
       const rows = ['.merchant-row', '.amount-row', '.date-row', '.account-row'];
       let previousBottom = 0;
@@ -105,27 +109,28 @@ try {
         assert.ok(box.y >= previousBottom - 0.5, 'four non-overlapping rows must remain visible');
         previousBottom = box.y + box.height;
       }
-      for (const field of ['.merchant-row', '.amount-field', '.category-field', '.date-field', '.code-field', '.account-row']) {
+      for (const field of ['.merchant-row', '.amount-field', '.category-field', '.date-field', '.code-field', '.account-field', '.note-field']) {
         const label = await inside(page.locator(field + ' > .field-label'));
         const value = await inside(page.locator(field + ' > .field-value'));
         assert.ok(Math.abs(label.y - value.y) < 1, 'labels and values must be inline');
         assert.ok(value.x >= label.x + label.width - 0.5);
       }
       await inside(page.locator('.result-status'));
-      assert.deepEqual(await page.getByRole('button').allTextContents(), ['确定', '放弃']);
+      assert.deepEqual(await page.getByRole('button').allTextContents(), ['确定', '备注', '放弃']);
       const buttons = [];
       for (const button of await page.getByRole('button').all()) buttons.push(await inside(button));
       assert.ok(buttons.every(box => Math.abs(box.y - buttons[0].y) < 1 && box.y >= previousBottom));
-      assert.ok(buttons[1].x > buttons[0].x + buttons[0].width);
+      assert.ok(buttons[1].x > buttons[0].x + buttons[0].width && buttons[2].x > buttons[1].x + buttons[1].width);
       assert.ok(Math.abs(buttons[0].y + buttons[0].height - (viewport.height - (viewport.height <= 200 ? 4 : 12))) < 1, 'actions must stay at the bottom');
       const selected = await page.locator('.selected').allTextContents();
-      assert.deepEqual(selected, [fixture.selectedAction === 'discard' ? '放弃' : '确定']);
+      const labelMap = { confirm: '确定', note: '备注', discard: '放弃' };
+      assert.deepEqual(selected, [labelMap[fixture.selectedAction] || '确定']);
       const disabledExpected = !['pending', 'failed'].includes(fixture.resultState);
       for (const button of await page.getByRole('button').all()) assert.equal(await button.isDisabled(), disabledExpected);
       assert.equal(await page.locator('.currency-code').count(), bill.currencyCode ? 1 : 0);
       assert.equal(await page.locator('.currency-notice').count(), bill.currencyCode ? 0 : 1);
       if (bill.currencyCode) assert.equal(await page.locator('.currency-code').innerText(), '(' + bill.currencyCode + ')');
-      for (const [selector, value] of [['.merchant-row .field-text', bill.merchant], ['.amount', bill.amountText], ['.category-field .field-text', bill.category], ['.date-field .field-text', bill.expenseDate], ['.code-field .field-text', bill.currencyCode], ['.account-row .field-text', bill.account]]) assert.equal(await page.locator(selector).textContent(), value);
+      for (const [selector, value] of [['.merchant-row .field-text', bill.merchant], ['.amount', bill.amountText], ['.category-field .field-text', bill.category], ['.date-field .field-text', bill.expenseDate], ['.code-field .field-text', bill.currencyCode], ['.account-field .field-text', bill.account], ['.note-field .field-text', bill.note]]) assert.equal(await page.locator(selector).textContent(), value);
       if (bill.merchant) {
         const geometry = await page.locator('.merchant-text').evaluate(element => {
           const viewport = element.parentElement, text = element.firstChild;
@@ -154,8 +159,19 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, fixture.name + ': document must fit viewport');
       if (output && ['normal', 'long', 'discard-error'].includes(fixture.name)) await page.screenshot({ path: join(output, fixture.name + '-' + viewport.width + 'x' + viewport.height + '.png') });
     }
+    for (const fixture of voiceCases) {
+      await render({ ...fixture, voiceActive: true });
+      await inside(page.locator('.voice-title'));
+      await inside(page.locator('.voice-hint'));
+      await inside(page.locator('.voice-transcript'));
+      const buttons = [];
+      for (const button of await page.getByRole('button').all()) buttons.push(await inside(button));
+      assert.equal(buttons.length, 2);
+      assert.ok(buttons[1].x > buttons[0].x + buttons[0].width);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, fixture.name + ': voice note panel must fit viewport');
+    }
   }
-  console.log(`Native capture/result: ${renderedCases} geometry cases passed, including live preview, read-only bill result, 10s countdown and confirm/discard actions on compact cards.`);
+  console.log(`Native capture/result: ${renderedCases} geometry cases passed, including live preview, read-only bill result, voice note panel, 10s countdown and confirm/note/discard actions on compact cards.`);
 } finally {
   await browser.close();
 }

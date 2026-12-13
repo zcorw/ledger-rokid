@@ -1,8 +1,9 @@
 // Capture starts in the user's activation and has no silence/listening timer.
 // Only an explicit stop followed by a complete final transcript can analyze.
 export function createVoiceReview({ speechFactory = () => {
-  if (typeof globalThis.SpeechRecognition !== 'function') throw new Error('SPEECH_UNSUPPORTED');
-  return new globalThis.SpeechRecognition();
+  const SpeechCtor = typeof SpeechRecognition === 'function' ? SpeechRecognition : (typeof globalThis.SpeechRecognition === 'function' ? globalThis.SpeechRecognition : null);
+  if (!SpeechCtor) throw new Error('SPEECH_UNSUPPORTED');
+  return new SpeechCtor();
 }, correct, notify = () => {}, timeout = 10_000 } = {}) {
   let generation = 0, pending = null, requestStop = null, busy = false, closed = false, lastTranscript = '';
   function cancel() {
@@ -28,8 +29,9 @@ export function createVoiceReview({ speechFactory = () => {
             if (finished) return;
             finished = true; clearTimeout(timer);
             if (speech) {
-              speech.onresult = speech.onerror = speech.onend = null;
-              try { speech.abort(); } catch {}
+              const target = speech; speech = null;
+              target.onresult = target.onerror = target.onend = null;
+              try { target.abort(); } catch {}
             }
             failure ? reject(new Error(failure)) : resolve(value);
           };
@@ -92,7 +94,7 @@ export function createVoiceReview({ speechFactory = () => {
         if (active()) notify({ state: 'failed', busy: false, transcript: lastTranscript, error: failure?.message || 'SPEECH_FAILED' });
         return false;
       } finally {
-        if (speech) { speech.onresult = speech.onerror = speech.onend = null; try { speech.abort(); } catch {} }
+        if (speech) { const target = speech; speech = null; target.onresult = target.onerror = target.onend = null; try { target.abort(); } catch {} }
         if (active()) { pending = null; requestStop = null; busy = false; }
       }
     },

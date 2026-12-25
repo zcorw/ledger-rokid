@@ -1121,10 +1121,10 @@ export default {
       <text class="field-label">分类：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.category}}</text></scroll-view>
     </view>
     <view id="field-expenseDate" class="pt-abs pt-card field-card {{pointerFocus === 'field-expenseDate' ? 'pt-active' : ''}}" style="left:2%;top:47%;width:57%;height:16%;" data-target="field-expenseDate" bindtap="onTargetTap">
-      <text class="field-label">时间：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.expenseDate}}</text></scroll-view>
+      <text class="field-label">时间：</text><text class="field-plain">{{bill.expenseDate}}</text>
     </view>
     <view id="field-currencyCode" class="pt-abs pt-card field-card {{pointerFocus === 'field-currencyCode' ? 'pt-active' : ''}}" style="left:61%;top:47%;width:37%;height:16%;" data-target="field-currencyCode" bindtap="onTargetTap">
-      <text class="field-label">币种：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.currencyCode}}</text></scroll-view>
+      <text class="field-label">币种：</text><text class="field-plain">{{bill.currencyCode}}</text>
     </view>
     <view id="field-account" class="pt-abs pt-card field-card {{pointerFocus === 'field-account' ? 'pt-active' : ''}}" style="left:2%;top:65%;width:49%;height:16%;" data-target="field-account" bindtap="onTargetTap">
       <text class="field-label">账户：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.account}}</text></scroll-view>
@@ -1241,12 +1241,13 @@ export default {
 .pt-disabled { opacity:0.4; }
 .field-label { flex-shrink:0; width:46px; font-size:15px; line-height:22px; color:#70ed98; }
 .field-value { flex:1; min-width:0; height:24px; overflow-x:auto; overflow-y:hidden; }
-.field-text { display:block; font-size:16px; line-height:24px; white-space:nowrap; color:#afffc7; }
+.field-text { display:inline-block; min-width:100%; box-sizing:border-box; padding-right:12px; font-size:16px; line-height:24px; white-space:nowrap; color:#afffc7; }
+.field-plain { flex:1; min-width:0; box-sizing:border-box; padding-right:12px; font-size:16px; line-height:24px; white-space:nowrap; color:#afffc7; }
 .field-badge { flex-shrink:0; margin-left:4px; font-size:11px; line-height:16px; padding:0 4px; border:1px solid #27834a; border-radius:4px; color:#70ed98; }
 /* Bound both the viewport and text leaf; do not depend on intrinsic glyph width. */
 .merchant-value { width:0; height:auto; max-height:100%; overflow-x:hidden; overflow-y:auto; }
-.merchant-text { width:100%; box-sizing:border-box; padding-right:8px; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-all; }
-.total { display:flex; flex-direction:row; align-items:baseline; height:24px; white-space:nowrap; }
+.merchant-text { display:block; width:100%; box-sizing:border-box; padding-right:12px; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-all; }
+.total { display:flex; flex-direction:row; align-items:baseline; height:24px; padding-right:12px; white-space:nowrap; }
 .currency { flex-shrink:0; font-size:18px; line-height:24px; font-weight:600; color:#afffc7; }
 .amount { flex-shrink:0; font-size:20px; line-height:24px; font-weight:700; color:#afffc7; }
 .currency-code, .currency-notice { flex-shrink:0; margin-left:4px; font-size:12px; line-height:24px; color:#70ed98; }
@@ -1282,7 +1283,7 @@ export default {
   .pt-active { border-width:2px; }
   .field-label { width:36px; font-size:11px; line-height:16px; }
   .field-value { height:16px; }
-  .field-text { font-size:12px; line-height:16px; }
+  .field-text, .field-plain { font-size:12px; line-height:16px; }
   .field-badge { font-size:9px; line-height:12px; padding:0 2px; }
   .total { height:16px; }
   .currency { font-size:12px; line-height:16px; }

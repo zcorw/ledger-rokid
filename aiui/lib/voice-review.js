@@ -27,7 +27,8 @@ export function createVoiceReview({ speechFactory = () => {
           const text = finalOnly => segments.filter(item => item && (!finalOnly || item.final)).map(item => item.text).filter(Boolean).join(' ').trim();
           const finish = (value, failure) => {
             if (finished) return;
-            finished = true; clearTimeout(timer);
+            finished = true;
+            if (timer != null) { clearTimeout(timer); timer = null; }
             if (speech) {
               const target = speech; speech = null;
               target.onresult = target.onerror = target.onend = null;

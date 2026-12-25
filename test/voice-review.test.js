@@ -136,3 +136,17 @@ test('synchronous start/stop rejection cleans up and allows a later attempt', as
   const pending = r.voice.run(values); r.voice.stop();
   assert.equal(await pending, false); assert.equal(r.events.at(-1).error, 'SPEECH_FAILED');
 });
+
+test('cancelling before stop never calls clearTimeout with undefined (Ink i32 FFI compatibility)', async t => {
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.clearTimeout = id => {
+    if (id === undefined || id === null) throw new TypeError("Error converting from js 'undefined' into type 'i32'");
+    return origClearTimeout(id);
+  };
+  t.after(() => { globalThis.clearTimeout = origClearTimeout; });
+  const r = rig();
+  const pending = r.voice.run(values);
+  r.voice.cancel();
+  assert.equal(await pending, false);
+  assert.equal(r.events.at(-1).state, 'cancelled');
+});

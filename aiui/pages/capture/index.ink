@@ -19,6 +19,7 @@ import { parseDateParts, todayParts, offsetDateParts, stepDateField, formatIsoDa
 import { DWELL_MS, MOTION_ARM_PX, DEFAULT_STAGE, SUMMARY_TARGETS, DATE_MAIN_TARGETS, DATE_MONTH_BACK, DATE_DAY_FOOTER, buildVoiceTargets, buildChoicePage, projectTargetRects, createMotionGate } from '../../lib/result-pointer.js';
 const RETURN_TO_PREVIEW_MS = 1200;
 const POINTER_INSET = 6;
+const POINTER_FRAME_INTERVAL_MS = 33;
 const normalizeReviewValues = (values = {}) => ({
   amount: typeof values.amount === 'string' ? values.amount : '',
   expenseDate: typeof values.expenseDate === 'string' ? values.expenseDate : '',
@@ -55,6 +56,7 @@ export default {
     this.bindingReady = false; this.bindingRun = 0; this.bindingAbort = null;
     this.lastCaptureInput = null; this.keySequence = 0; this.pendingKeyAction = null;
     this.pointer = null; this.pointerStage = { ...DEFAULT_STAGE }; this.pointerRunning = false; this.pointerTargetIds = []; this.pointerViewToken = 0;
+    this.suppressPointerFrames = false; this.lastPointerFrameAt = 0; this.lastPublishedFrame = null;
     this.motionGate = createMotionGate({ thresholdPx: MOTION_ARM_PX });
     this.initPointer(DEFAULT_STAGE);
     this.photoDisplay = createPhotoDisplayController({
@@ -282,25 +284,40 @@ export default {
       autoClick: false,
       dwellMs: DWELL_MS,
       onActivate: id => {
-        if (!this.pageClosed && !this.pageHidden && this.data.billVisible) this.setData({ pointerFocus: String(id) });
+        if (this.suppressPointerFrames || this.pageClosed || this.pageHidden || !this.data.billVisible) return;
+        const focus = String(id);
+        if (this.data.pointerFocus !== focus) this.setData({ pointerFocus: focus });
       },
       onDeactivate: () => {
-        if (!this.pageClosed && !this.pageHidden && this.data.billVisible) this.setData({ pointerFocus: '', pointerProgressPct: 0 });
+        if (this.suppressPointerFrames || this.pageClosed || this.pageHidden || !this.data.billVisible) return;
+        if (this.data.pointerFocus || this.data.pointerProgressPct) this.setData({ pointerFocus: '', pointerProgressPct: 0 });
       },
       onClick: (id, event) => {
+        this.logDiagnostic('[pointer]', { event: 'click', id: String(id), source: event?.source || 'dwell', view: this.data.resultView });
         this.handlePointerTarget(String(id), { source: event?.source || 'dwell' });
       },
       onFrame: state => {
-        if (this.pageClosed || this.pageHidden || !this.data.billVisible) return;
+        if (this.suppressPointerFrames || this.pageClosed || this.pageHidden || !this.data.billVisible) return;
         const gate = this.motionGate.observe(state.x, state.y);
         if (gate.justArmed && this.pointer) {
-          this.pointer.configure({ autoClick: true, dwellMs: DWELL_MS });
+          this.logDiagnostic('[pointer]', { event: 'armed', view: this.data.resultView, x: state.x, y: state.y });
+          this.suppressPointerFrames = true;
+          try { this.pointer.configure({ autoClick: true, dwellMs: DWELL_MS }); }
+          finally { this.suppressPointerFrames = false; }
         }
         const progressPct = gate.armed ? Math.round((state.progress || 0) * 100) : 0;
+        const now = Date.now();
+        const prev = this.lastPublishedFrame;
+        const urgent = gate.justArmed || !prev || prev.armed !== gate.armed || (prev.progressPct > 0 && progressPct === 0);
+        if (!urgent && prev && prev.x === state.x && prev.y === state.y && prev.progressPct === progressPct) return;
+        if (!urgent && now >= this.lastPointerFrameAt && now - this.lastPointerFrameAt < POINTER_FRAME_INTERVAL_MS) return;
+        this.lastPointerFrameAt = now;
+        this.lastPublishedFrame = { x: state.x, y: state.y, armed: gate.armed, progressPct };
         this.setData({ pointerX: state.x, pointerY: state.y, pointerArmed: gate.armed, pointerProgressPct: progressPct });
       },
       onError: error => {
         this.pointerRunning = false;
+        this.logDiagnostic('[pointer]', { event: 'error', message: String(error?.message || error) });
         if (!this.pageClosed && !this.pageHidden) {
           this.setData({ pointerPaused: true, pointerError: String(error?.message || '陀螺仪不可用').slice(0, 48), pointerProgressPct: 0 });
         }
@@ -319,65 +336,46 @@ export default {
     for (const id of this.pointerTargetIds) this.pointer.removeTarget(id);
     this.pointerTargetIds = [];
   },
-  currentViewTargets() {
-    if (!this.data.billVisible) return [];
-    const view = this.data.resultView;
+  currentViewTargets(view = this.data.resultView, state = this.data) {
+    if (!state.billVisible) return [];
     if (view === 'summary') {
-      if (!['pending', 'failed'].includes(this.data.resultState)) return [];
+      if (!['pending', 'failed'].includes(state.resultState)) return [];
       return SUMMARY_TARGETS;
     }
     if (view === 'amount') return KEYPAD_KEYS;
     if (view === 'date') {
-      if (this.data.dateMode === 'month') return [...this.data.dateMonthItems, DATE_MONTH_BACK];
-      if (this.data.dateMode === 'day') return [...this.data.dateDayItems, ...(this.data.dateDayHasSecond ? DATE_DAY_FOOTER : [DATE_MONTH_BACK])];
+      if (state.dateMode === 'month') return [...(state.dateMonthItems || []), DATE_MONTH_BACK];
+      if (state.dateMode === 'day') return [...(state.dateDayItems || []), ...(state.dateDayHasSecond ? DATE_DAY_FOOTER : [DATE_MONTH_BACK])];
       return DATE_MAIN_TARGETS;
     }
-    if (view === 'choice') return [...this.data.choiceCards, ...this.data.choiceFooter];
-    if (view === 'voice') return buildVoiceTargets(this.data.voiceListening);
+    if (view === 'choice') return [...(state.choiceCards || []), ...(state.choiceFooter || [])];
+    if (view === 'voice') return buildVoiceTargets(state.voiceListening);
     return [];
   },
-  syncPointerTargets({ resetMotion = true } = {}) {
-    if (!this.allowCameraAction() || !this.data.billVisible) return false;
-    const stage = this.measureStage();
-    if (!this.pointer || this.pointerStage.width !== stage.width || this.pointerStage.height !== stage.height) {
-      this.initPointer(stage);
-    }
-    this.clearPointerTargets();
-    const targets = this.currentViewTargets();
-    const hasQuery = typeof this.querySelector === 'function';
-    let useMeasured = hasQuery && targets.length > 0;
-    if (useMeasured) {
-      for (const target of targets) {
-        if (!this.querySelector('#' + target.id)) { useMeasured = false; break; }
+  syncPointerTargets({ resetMotion = true, view = this.data.resultView, state = this.data } = {}) {
+    if (!this.allowCameraAction() || !state.billVisible) return null;
+    if (!this.pointer) this.initPointer(this.pointerStage);
+    const targets = this.currentViewTargets(view, state);
+    const rects = projectTargetRects(targets, this.pointerStage);
+    let snap = null;
+    this.suppressPointerFrames = true;
+    try {
+      // Use deterministic stage-projected manual rects so 60Hz gyroscope readings
+      // never hammer Ink Entity querySelector / parentNode / setInterval polling.
+      this.pointer.setTargets(rects);
+      this.pointerTargetIds = rects.map(rect => rect.id);
+      if (resetMotion) {
+        this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
+        this.pointer.center();
+        snap = this.pointer.snapshot();
+        this.motionGate.reset(snap.x, snap.y);
+        this.lastPointerFrameAt = 0;
+        this.lastPublishedFrame = { x: snap.x, y: snap.y, armed: false, progressPct: 0 };
       }
+    } finally {
+      this.suppressPointerFrames = false;
     }
-    if (useMeasured) {
-      for (const target of targets) {
-        try {
-          this.pointer.addTarget('#' + target.id, { id: target.id });
-          this.pointerTargetIds.push(target.id);
-        } catch {
-          const rect = projectTargetRects([target], this.pointerStage)[0];
-          this.pointer.addTarget(rect);
-          this.pointerTargetIds.push(target.id);
-        }
-      }
-    } else if (targets.length) {
-      const rects = projectTargetRects(targets, this.pointerStage);
-      for (const rect of rects) {
-        this.pointer.addTarget(rect);
-        this.pointerTargetIds.push(rect.id);
-      }
-    }
-    if (resetMotion) {
-      this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
-      this.pointer.center();
-      const snap = this.pointer.snapshot();
-      this.motionGate.reset(snap.x, snap.y);
-      this.setData({ pointerX: snap.x, pointerY: snap.y, pointerFocus: snap.hoverId ? String(snap.hoverId) : '', pointerArmed: false, pointerProgressPct: 0 });
-    }
-    if (!this.pointerRunning && !this.data.pointerPaused) this.startPointerSensor();
-    return true;
+    return snap;
   },
   startPointerSensor() {
     if (!this.allowCameraAction() || !this.data.billVisible || !this.pointer) return false;
@@ -385,7 +383,8 @@ export default {
     const sensor = this.pointer.start();
     if (sensor) {
       this.pointerRunning = true;
-      this.setData({ pointerPaused: false, pointerError: '' });
+      this.logDiagnostic('[pointer]', { event: 'sensor-started', stage: this.pointerStage });
+      if (this.data.pointerPaused || this.data.pointerError) this.setData({ pointerPaused: false, pointerError: '' });
       return true;
     }
     this.pointerRunning = false;
@@ -393,24 +392,43 @@ export default {
   },
   stopPointerSensor() {
     this.pointerRunning = false;
-    this.clearPointerTargets();
-    if (this.pointer) {
-      try { this.pointer.stop(); } catch {}
+    this.lastPointerFrameAt = 0;
+    this.lastPublishedFrame = null;
+    this.suppressPointerFrames = true;
+    try {
+      this.clearPointerTargets();
+      if (this.pointer) {
+        try { this.pointer.stop(); } catch {}
+      }
+      this.motionGate?.reset();
+    } finally {
+      this.suppressPointerFrames = false;
     }
-    this.motionGate?.reset();
   },
   enterResultView(view, extraData = {}, { resetMotion = true } = {}) {
     const token = ++this.pointerViewToken;
+    const nextState = { ...this.data, ...extraData, resultView: view };
+    const snap = this.syncPointerTargets({ resetMotion, view, state: nextState });
     const payload = {
       resultView: view,
-      pointerFocus: '',
+      pointerFocus: snap?.hoverId ? String(snap.hoverId) : '',
       pointerProgressPct: 0,
       ...(resetMotion ? { pointerArmed: false } : {}),
+      ...(snap ? { pointerX: snap.x, pointerY: snap.y } : {}),
       ...extraData,
     };
+    this.logDiagnostic('[pointer]', { event: 'view', view, state: nextState.resultState, targets: this.pointerTargetIds.length, resetMotion });
     this.setData(payload, () => {
       if (token !== this.pointerViewToken || !this.allowCameraAction() || !this.data.billVisible) return;
-      this.syncPointerTargets({ resetMotion });
+      if (!this.pointerRunning && !this.data.pointerPaused) {
+        const measured = this.measureStage();
+        if (measured.width !== this.pointerStage.width || measured.height !== this.pointerStage.height) {
+          this.initPointer(measured);
+          const reSnap = this.syncPointerTargets({ resetMotion: true, view: this.data.resultView, state: this.data });
+          if (reSnap) this.setData({ pointerX: reSnap.x, pointerY: reSnap.y, pointerFocus: reSnap.hoverId ? String(reSnap.hoverId) : '', pointerArmed: false, pointerProgressPct: 0 });
+        }
+        this.startPointerSensor();
+      }
     });
   },
   onShow() {
@@ -519,19 +537,20 @@ export default {
     this.resultValues = normalizeReviewValues({ ...(this.resultValues || {}), ...patch });
     this.draftDirty = true;
     const notice = '已修改' + label + '：' + (summaryValue || '已清空');
-    this.enterResultView('summary', {
-      bill: presentBill(this.resultValues),
-      resultNotice: notice,
-      ...extraData,
+    return this.persistDraftChanges({
+      extraData: {
+        bill: presentBill(this.resultValues),
+        resultNotice: notice,
+        ...extraData,
+      },
     });
-    return this.persistDraftChanges();
   },
-  async persistDraftChanges({ finishAfterSave = false } = {}) {
+  async persistDraftChanges({ finishAfterSave = false, extraData = {} } = {}) {
     if (!this.allowCameraAction() || !this.data.billVisible) return false;
     this.clearResultTimers();
     const run = this.resultRun;
     this.lastDraftError = '';
-    this.enterResultView('summary', { resultState: 'saving', resultMessage: '正在同步修改到知产…' }, { resetMotion: false });
+    this.enterResultView('summary', { ...extraData, resultState: 'saving', resultMessage: '正在同步修改到知产…' }, { resetMotion: true });
     const saved = await this.drafts.run(this.data.receiptId, this.resultValues || {});
     if (!this.allowCameraAction() || run !== this.resultRun) return false;
     if (saved) {
@@ -989,11 +1008,19 @@ export default {
     if (this.data.billVisible && event.code === 'ArrowUp') {
       event.preventDefault();
       if (this.pointer) {
-        this.pointer.center();
-        const snap = this.pointer.snapshot();
-        this.motionGate.reset(snap.x, snap.y);
-        this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
-        this.setData({ pointerX: snap.x, pointerY: snap.y, pointerArmed: false, pointerProgressPct: 0 });
+        this.suppressPointerFrames = true;
+        let snap;
+        try {
+          this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
+          this.pointer.center();
+          snap = this.pointer.snapshot();
+          this.motionGate.reset(snap.x, snap.y);
+          this.lastPointerFrameAt = 0;
+          this.lastPublishedFrame = { x: snap.x, y: snap.y, armed: false, progressPct: 0 };
+        } finally {
+          this.suppressPointerFrames = false;
+        }
+        this.setData({ pointerX: snap.x, pointerY: snap.y, pointerFocus: snap.hoverId ? String(snap.hoverId) : '', pointerArmed: false, pointerProgressPct: 0 });
       }
       return true;
     }
@@ -1093,10 +1120,10 @@ export default {
     <view id="field-category" class="pt-abs pt-card field-card {{pointerFocus === 'field-category' ? 'pt-active' : ''}}" style="left:59%;top:29%;width:39%;height:16%;" data-target="field-category" bindtap="onTargetTap">
       <text class="field-label">分类：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.category}}</text></scroll-view>
     </view>
-    <view id="field-expenseDate" class="pt-abs pt-card field-card {{pointerFocus === 'field-expenseDate' ? 'pt-active' : ''}}" style="left:2%;top:47%;width:55%;height:16%;" data-target="field-expenseDate" bindtap="onTargetTap">
+    <view id="field-expenseDate" class="pt-abs pt-card field-card {{pointerFocus === 'field-expenseDate' ? 'pt-active' : ''}}" style="left:2%;top:47%;width:57%;height:16%;" data-target="field-expenseDate" bindtap="onTargetTap">
       <text class="field-label">时间：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.expenseDate}}</text></scroll-view>
     </view>
-    <view id="field-currencyCode" class="pt-abs pt-card field-card {{pointerFocus === 'field-currencyCode' ? 'pt-active' : ''}}" style="left:59%;top:47%;width:39%;height:16%;" data-target="field-currencyCode" bindtap="onTargetTap">
+    <view id="field-currencyCode" class="pt-abs pt-card field-card {{pointerFocus === 'field-currencyCode' ? 'pt-active' : ''}}" style="left:61%;top:47%;width:37%;height:16%;" data-target="field-currencyCode" bindtap="onTargetTap">
       <text class="field-label">币种：</text><scroll-view class="field-value" scroll-x="true"><text class="field-text">{{bill.currencyCode}}</text></scroll-view>
     </view>
     <view id="field-account" class="pt-abs pt-card field-card {{pointerFocus === 'field-account' ? 'pt-active' : ''}}" style="left:2%;top:65%;width:49%;height:16%;" data-target="field-account" bindtap="onTargetTap">
@@ -1212,9 +1239,9 @@ export default {
 .pt-selected { border-color:#40ff5e; background-color:#093318; }
 .pt-active { border-width:4px; border-color:#00ff66; background-color:#003d1d; }
 .pt-disabled { opacity:0.4; }
-.field-label { flex-shrink:0; width:50px; font-size:16px; line-height:22px; color:#70ed98; }
+.field-label { flex-shrink:0; width:46px; font-size:15px; line-height:22px; color:#70ed98; }
 .field-value { flex:1; min-width:0; height:24px; overflow-x:auto; overflow-y:hidden; }
-.field-text { display:block; font-size:17px; line-height:24px; white-space:nowrap; color:#afffc7; }
+.field-text { display:block; font-size:16px; line-height:24px; white-space:nowrap; color:#afffc7; }
 .field-badge { flex-shrink:0; margin-left:4px; font-size:11px; line-height:16px; padding:0 4px; border:1px solid #27834a; border-radius:4px; color:#70ed98; }
 /* Bound both the viewport and text leaf; do not depend on intrinsic glyph width. */
 .merchant-value { width:0; height:auto; max-height:100%; overflow-x:hidden; overflow-y:auto; }

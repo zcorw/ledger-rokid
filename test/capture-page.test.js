@@ -184,6 +184,7 @@ function page(overrides = {}) {
       const yaw = Math.max(-2, Math.min(2, -dx / (468 * 1.5 * 0.05)));
       const pitch = Math.max(-2, Math.min(2, -dy / (340 * 2 * 0.05)));
       gyroClock += 50;
+      time += 50;
       activeGyro.emit(gyroClock, pitch, yaw);
     }
   }
@@ -192,6 +193,7 @@ function page(overrides = {}) {
     const steps = Math.ceil(ms / 50);
     for (let i = 0; i < steps; i++) {
       gyroClock += 50;
+      time += 50;
       activeGyro.emit(gyroClock, 0, 0);
     }
   }
@@ -464,6 +466,41 @@ test('category, currency and account pickers load reviewOptions, paginate, allow
   await flush();
   assert.equal(r.p.data.bill.account, '');
   assert.equal(r.savedDraftPayloads.at(-1).values.accountId, '');
+});
+
+test('pointer stays responsive across consecutive dwell edits and confirm without re-querying Ink nodes at 60Hz', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = page(); t.after(() => r.p.onUnload());
+  let queryCalls = 0;
+  r.p.querySelector = sel => {
+    queryCalls++;
+    if (sel === '#bill-screen') return { clientWidth: 480, clientHeight: 352 };
+    return null;
+  };
+  await r.p.onReady(); await r.p.capture();
+  await flush();
+  // First dwell edit: category -> food (餐饮).
+  r.movePointerTo(376, 130); // #field-category
+  r.dwellStill(1100);
+  assert.equal(r.p.data.resultView, 'choice');
+  assert.equal(r.p.data.pointerArmed, false);
+  r.movePointerTo(64, 112); // #choice-0 (餐饮)
+  r.dwellStill(1100);
+  await flush();
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.equal(r.p.data.bill.category, '餐饮');
+  assert.equal(r.p.data.pointerArmed, false);
+  const queriesAfterFirstEdit = queryCalls;
+
+  // Second consecutive dwell action: move head to confirm (#action-confirm) and dwell 1s.
+  r.movePointerTo(122, 318);
+  assert.equal(r.p.data.pointerArmed, true);
+  assert.equal(r.p.data.pointerFocus, 'action-confirm');
+  r.dwellStill(1100);
+  assert.equal(r.p.data.resultState, 'confirmed');
+  // 60Hz gyroscope readings must never query Ink DOM nodes.
+  assert.equal(queryCalls, queriesAfterFirstEdit);
 });
 
 const spoken = (...parts) => ({ results: parts.map(([transcript, isFinal = true]) => Object.assign([{ transcript }], { isFinal })) });

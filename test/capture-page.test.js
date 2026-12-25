@@ -8,23 +8,59 @@ import { createReceiptRecognitionController } from '../aiui/lib/receipt-recognit
 import { createReceiptCredentialStore } from '../aiui/lib/receipt-credential-store.js';
 import { presentBill } from '../aiui/lib/bill-presentation.js';
 import { createVoiceReview } from '../aiui/lib/voice-review.js';
-import { scopeFieldResult } from '../aiui/lib/field-review.js';
+import { fieldLabels, fieldValue, parseReviewOptions, choicesFor, scopeFieldResult, fieldFeedback } from '../aiui/lib/field-review.js';
 import { createDraftSaver } from '../aiui/lib/receipt-draft.js';
+import { createHeadPointer } from '../aiui/lib/head-pointer.js';
+import { KEYPAD_KEYS, sanitizeInitialAmount, applyAmountKey, formatKeypadDisplay, commitAmountValue } from '../aiui/lib/amount-keypad.js';
+import { parseDateParts, todayParts, offsetDateParts, stepDateField, formatIsoDate, weekdayLabel, buildMonthGrid, buildDayGrid } from '../aiui/lib/date-picker.js';
+import { DWELL_MS, MOTION_ARM_PX, DEFAULT_STAGE, SUMMARY_TARGETS, DATE_MAIN_TARGETS, DATE_MONTH_BACK, DATE_DAY_FOOTER, buildVoiceTargets, buildChoicePage, projectTargetRects, createMotionGate } from '../aiui/lib/result-pointer.js';
+
 const source = await readFile(new URL('../aiui/pages/capture/index.ink', import.meta.url), 'utf8');
 const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*;$/gm, '').replace('export default', 'return');
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 const DEFAULT_RECEIPT_ID = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';
+const ACCOUNT_1 = '550e8400-e29b-41d4-a716-446655440000';
+const ACCOUNT_2 = '660e8400-e29b-41d4-a716-446655440001';
+const DEFAULT_OPTIONS = {
+  version: 1,
+  categories: [
+    { value: 'food', label: '餐饮' }, { value: 'groceries', label: '日用' }, { value: 'transport', label: '交通' },
+    { value: 'housing', label: '住房' }, { value: 'utilities', label: '水电' }, { value: 'shopping', label: '购物' },
+    { value: 'health', label: '医疗' }, { value: 'entertainment', label: '娱乐' }, { value: 'education', label: '教育' },
+    { value: 'travel', label: '旅行' }, { value: 'other', label: '其他' }, { value: 'uncategorized', label: '未分类' },
+  ],
+  currencies: [
+    { value: 'JPY', label: 'JPY 日元' }, { value: 'CNY', label: 'CNY 人民币' },
+    { value: 'USD', label: 'USD 美元' }, { value: 'EUR', label: 'EUR 欧元' },
+  ],
+  accounts: [
+    { value: ACCOUNT_1, label: '常用支付卡' }, { value: ACCOUNT_2, label: '现金钱包' },
+  ],
+};
 const result = (receiptId = DEFAULT_RECEIPT_ID) => ({ status: 200, receiptId, body: { amount: '1234.25', expenseDate: '2026-11-13', currencyCode: 'JPY', merchant: '测试商户', warnings: [] } });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function key(code, repeat = false) { return { code, repeat, prevented: false, preventDefault() { this.prevented = true; } }; }
+function tapTarget(id) { return { currentTarget: { dataset: { target: id } }, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} }; }
+
 function page(overrides = {}) {
-  let requests = 0, shots = 0, grabShots = 0, nativeShots = 0, recognitions = 0, discards = 0, corrections = 0, draftSaves = 0, stops = 0, updates = 0, urlCount = 0, time = 1000, videoPlays = 0;
-  let configuredAeWarmupMs = null;
+  let requests = 0, shots = 0, grabShots = 0, nativeShots = 0, recognitions = 0, discards = 0, corrections = 0, draftSaves = 0, optionLoads = 0, stops = 0, updates = 0, urlCount = 0, time = overrides.startTime ?? Date.parse('2026-12-25T03:00:00Z'), videoPlays = 0;
+  let configuredAeWarmupMs = null, gyroStarts = 0, gyroStops = 0, activeGyro = null;
   const events = [], revoked = [], decoded = [], canvasCalls = [], streams = [], nativeOptions = [], streamConstraints = [], discardedIds = [], correctionCalls = [], savedDraftPayloads = [];
   function stream() {
     const track = { readyState: 'live', stop() { stops++; this.readyState = 'ended'; events.push('stop'); } };
     const value = { getTracks: () => [track], getVideoTracks: () => [track] }; streams.push(value); return value;
   }
+  const MockGyroscope = overrides.missingGyro ? undefined : class {
+    constructor(opts) { this.opts = opts; this.timestamp = null; this.x = 0; this.y = 0; this.hasReading = true; this.listeners = { reading: new Set(), error: new Set() }; activeGyro = this; }
+    addEventListener(name, fn) { this.listeners[name]?.add(fn); }
+    removeEventListener(name, fn) { this.listeners[name]?.delete(fn); }
+    start() { gyroStarts++; if (overrides.gyroStartError) throw new Error(overrides.gyroStartError); }
+    stop() { gyroStops++; }
+    emit(ms, pitch, yaw) {
+      this.timestamp = ms; this.x = pitch; this.y = yaw;
+      for (const fn of [...this.listeners.reading]) fn();
+    }
+  };
   const MockImageCapture = overrides.missingImageCapture ? undefined : overrides.grabFrameOnly ? class {
     constructor(track) { this.track = track; }
     async grabFrame() {
@@ -86,7 +122,8 @@ function page(overrides = {}) {
   const correct = async (values, transcript, options) => {
     corrections++; correctionCalls.push({ values, transcript, targetField: options?.targetField });
     if (overrides.correct) return overrides.correct(values, transcript, options);
-    return { values: { ...values, note: '整理后：' + transcript }, changedFields: ['note'], warnings: [], fieldOutcome: 'matched' };
+    const field = options?.targetField || 'note';
+    return { values: { ...values, [field]: '整理后：' + transcript }, changedFields: [field], warnings: [], fieldOutcome: 'matched' };
   };
   const saveDraft = async (payload, options) => {
     draftSaves++; savedDraftPayloads.push(payload);
@@ -94,21 +131,88 @@ function page(overrides = {}) {
     return { receiptId: payload.receiptId, revision: payload.expectedRevision + 1, values: payload.values, requestKey: payload.requestKey, saved: true };
   };
   const getDraft = async (receiptId, options) => overrides.getDraft ? overrides.getDraft(receiptId, options) : { receiptId, revision: 0, values: null, requestKey: null, saved: false };
+  const reviewOptions = async options => {
+    optionLoads++;
+    if (overrides.reviewOptions) return overrides.reviewOptions(options);
+    return DEFAULT_OPTIONS;
+  };
   const apiFactory = options => ({
     authorize: callOptions => { overrides.authorization?.(options.notifyAuthorization); return overrides.authorize ? overrides.authorize(callOptions) : Promise.resolve(true); },
-    recognize, discardReceipt, correct, saveDraft, getDraft, close: () => overrides.close?.(), ...overrides.api,
+    recognize, discardReceipt, correct, saveDraft, getDraft, reviewOptions, close: () => overrides.close?.(), ...overrides.api,
   });
-  const p = new Function('wx', 'createViewfinderController', 'encodeFrameToJpeg', 'readImageBlob', 'createPhotoDisplayController', 'createReceiptRecognitionController', 'createReceiptApi', 'createReceiptCredentialStore', 'presentBill', 'createVoiceReview', 'scopeFieldResult', 'createDraftSaver', 'ImageCapture', 'SpeechRecognition', 'globalThis', 'Date', 'console', script)(wx, options => { configuredAeWarmupMs = options.aeWarmupMs; return createViewfinderController({ ...options, now: () => time, aeWarmupMs: overrides.aeWarmupMs ?? 0 }); }, encodeFrameToJpeg, readImageBlob, createPhotoDisplayController, createReceiptRecognitionController, apiFactory, createReceiptCredentialStore, presentBill, createVoiceReview, scopeFieldResult, createDraftSaver, lexicalImageCapture, lexicalSpeech, environment, { now: () => time }, overrides.hostConsole || { log() {} });
+  const headPointerFactory = opts => createHeadPointer({
+    ...opts,
+    sensorFactory: overrides.missingGyro ? () => { throw new Error('Gyroscope unavailable'); } : o => new MockGyroscope(o),
+  });
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+    static now() { return time; }
+  }
+  const p = new Function(
+    'wx', 'createViewfinderController', 'encodeFrameToJpeg', 'readImageBlob',
+    'createPhotoDisplayController', 'createReceiptRecognitionController', 'createReceiptApi',
+    'createReceiptCredentialStore', 'presentBill', 'createVoiceReview',
+    'fieldLabels', 'fieldValue', 'parseReviewOptions', 'choicesFor', 'scopeFieldResult', 'fieldFeedback',
+    'createDraftSaver', 'createHeadPointer',
+    'KEYPAD_KEYS', 'sanitizeInitialAmount', 'applyAmountKey', 'formatKeypadDisplay', 'commitAmountValue',
+    'parseDateParts', 'todayParts', 'offsetDateParts', 'stepDateField', 'formatIsoDate', 'weekdayLabel', 'buildMonthGrid', 'buildDayGrid',
+    'DWELL_MS', 'MOTION_ARM_PX', 'DEFAULT_STAGE', 'SUMMARY_TARGETS', 'DATE_MAIN_TARGETS', 'DATE_MONTH_BACK', 'DATE_DAY_FOOTER', 'buildVoiceTargets', 'buildChoicePage', 'projectTargetRects', 'createMotionGate',
+    'ImageCapture', 'SpeechRecognition', 'globalThis', 'Date', 'console', script
+  )(
+    wx,
+    options => { configuredAeWarmupMs = options.aeWarmupMs; return createViewfinderController({ ...options, now: () => time, aeWarmupMs: overrides.aeWarmupMs ?? 0 }); },
+    encodeFrameToJpeg, readImageBlob, createPhotoDisplayController, createReceiptRecognitionController,
+    apiFactory, createReceiptCredentialStore, presentBill, createVoiceReview,
+    fieldLabels, fieldValue, parseReviewOptions, choicesFor, scopeFieldResult, fieldFeedback,
+    createDraftSaver, headPointerFactory,
+    KEYPAD_KEYS, sanitizeInitialAmount, applyAmountKey, formatKeypadDisplay, commitAmountValue,
+    parseDateParts, todayParts, offsetDateParts, stepDateField, formatIsoDate, weekdayLabel, buildMonthGrid, buildDayGrid,
+    DWELL_MS, MOTION_ARM_PX, DEFAULT_STAGE, SUMMARY_TARGETS, DATE_MAIN_TARGETS, DATE_MONTH_BACK, DATE_DAY_FOOTER, buildVoiceTargets, buildChoicePage, projectTargetRects, createMotionGate,
+    lexicalImageCapture, lexicalSpeech, environment, FakeDate, overrides.hostConsole || { log() {} }
+  );
   p.setData = function(value, callback) { const apply = () => { updates++; Object.assign(this.data, value); callback?.call(this); }; if ((overrides.deferBill && value.billVisible === true) || (overrides.deferPreview && Object.hasOwn(value, 'previewUrl'))) queueMicrotask(apply); else apply(); };
   p.onLoad();
-  return { p, events, revoked, decoded, canvasCalls, stream, nativeOptions, streamConstraints, discardedIds, correctionCalls, savedDraftPayloads, configuredAeWarmupMs: () => configuredAeWarmupMs, videoPlays: () => videoPlays, advance(ms) { time += ms; }, counts: () => ({ requests, shots, grabShots, nativeShots, recognitions, discards, corrections, draftSaves, stops, updates }) };
+
+  let gyroClock = 1000;
+  function movePointerTo(targetX, targetY) {
+    assert.ok(activeGyro, 'Gyroscope must be active');
+    // Step smoothly in 50ms increments (within maxGapMs=100) until cursor lands near (targetX, targetY).
+    for (let step = 0; step < 80; step++) {
+      const snap = p.pointer.snapshot();
+      const dx = targetX - snap.x, dy = targetY - snap.y;
+      if (Math.abs(dx) <= 4 && Math.abs(dy) <= 4) break;
+      const yaw = Math.max(-2, Math.min(2, -dx / (468 * 1.5 * 0.05)));
+      const pitch = Math.max(-2, Math.min(2, -dy / (340 * 2 * 0.05)));
+      gyroClock += 50;
+      time += 50;
+      activeGyro.emit(gyroClock, pitch, yaw);
+    }
+  }
+  function dwellStill(ms) {
+    assert.ok(activeGyro, 'Gyroscope must be active');
+    const steps = Math.ceil(ms / 50);
+    for (let i = 0; i < steps; i++) {
+      gyroClock += 50;
+      time += 50;
+      activeGyro.emit(gyroClock, 0, 0);
+    }
+  }
+
+  return {
+    p, events, revoked, decoded, canvasCalls, stream, nativeOptions, streamConstraints, discardedIds, correctionCalls, savedDraftPayloads,
+    configuredAeWarmupMs: () => configuredAeWarmupMs, videoPlays: () => videoPlays,
+    gyro: () => activeGyro, movePointerTo, dwellStill,
+    advance(ms) { time += ms; },
+    counts: () => ({ requests, shots, grabShots, nativeShots, recognitions, discards, corrections, draftSaves, optionLoads, stops, updates, gyroStarts, gyroStops }),
+  };
 }
 
-test('opening the agent automatically previews after ready, without exposing a photo', async t => {
+test('opening the agent automatically previews after ready, without exposing a photo or starting gyroscope', async t => {
   const r = page(); t.after(() => r.p.onUnload()); r.p.onShow(); assert.equal(r.counts().requests, 0);
   r.p.onKeyUp(key('Enter')); assert.equal(r.counts().shots, 0);
   assert.equal(await r.p.onReady(), true); assert.equal(r.counts().requests, 1); assert.equal(r.p.data.captureState, 'previewing');
   assert.equal(r.p.data.entryHint, '距票面约50cm平放，单击拍照'); assert.equal(r.p.data.message, ''); assert.equal(r.p.data.busy, false);
+  assert.equal(r.counts().gyroStarts, 0);
   r.p.onReady(); r.p.onShow(); assert.equal(r.counts().requests, 1); assert.equal(r.counts().shots, 0);
   assert.equal(r.videoPlays(), 1);
 });
@@ -190,64 +294,46 @@ test('provider failures are distinguished from missing configuration and retain 
   assert.ok(r.p.controller.snapshot().photo);
 });
 
-test('the agent launches into capture and declares CAMERA and RECORD_AUDIO permissions for voice notes', async () => {
+test('the agent launches into capture and declares CAMERA and RECORD_AUDIO permissions', async () => {
   const config = JSON.parse(await readFile(new URL('../aiui/app.json', import.meta.url), 'utf8'));
   assert.deepEqual(config.pages, ['pages/capture/index']); assert.deepEqual(config.permissions, ['CAMERA', 'RECORD_AUDIO']);
-  assert.doesNotMatch(source, /语音修改|headNavigation|submitBill/);
+  assert.doesNotMatch(source, /AUTO_CONFIRM_SECONDS|startAutoConfirmCountdown/);
 });
 
-test('one explicit activation captures, recognizes and displays read-only bill with confirm/discard actions', async t => {
+test('confirmation screen disables old 10s page auto-confirm and requires head movement before 1s dwell triggers', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady();
   r.p.onKeyDown(key('Enter')); const tap = r.p.capture(); const duplicate = r.p.onKeyUp(key('Enter'));
   assert.equal(await tap, true); await duplicate;
   assert.deepEqual(r.events.slice(0, 3), [{ livePhotoTrackState: 'live' }, 'stop', 'revoke']);
-  assert.equal(r.counts().shots, 1); assert.equal(r.counts().grabShots, 0); assert.equal(r.counts().nativeShots, 0); assert.equal(r.counts().recognitions, 1); assert.equal(r.counts().requests, 1);
-  assert.equal(r.p.data.billVisible, true); assert.equal(r.p.data.bill.amountText, '1,234.25'); assert.equal(r.p.data.bill.currencySymbol, '¥');
-  assert.equal(r.p.data.bill.merchant, '测试商户'); assert.equal(r.p.data.bill.expenseDate, '2026-11-13'); assert.equal(r.p.data.bill.currencyCode, 'JPY');
-  assert.equal(r.p.data.selectedAction, 'confirm');
+  assert.equal(r.p.data.billVisible, true);
+  assert.equal(r.p.data.resultView, 'summary');
   assert.equal(r.p.data.resultState, 'pending');
-  assert.equal(r.p.data.resultCountdown, 10);
-  assert.equal(r.p.data.resultMessage, '10秒后自动记为未入账单据');
-  assert.equal(r.p.controller.snapshot().photo, null); assert.equal(r.p.data.previewUrl, ''); assert.equal(r.p.data.photoVisible, false);
-  assert.equal(await r.p.capture(), false);
-  assert.equal(r.counts().shots, 1);
-});
+  assert.equal(r.p.data.pointerArmed, false);
+  assert.equal(r.counts().gyroStarts, 1);
 
-test('confirming keeps the recognized receipt in Flow Ledger without deleting and reopens preview after brief feedback', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
-  r.p.onKeyDown(key('Enter'));
-  assert.equal(r.p.onKeyUp(key('Enter')), true);
-  assert.equal(r.counts().discards, 0);
+  // Even 60 seconds of wall time + 3 seconds of stationary gyro readings must NEVER auto-confirm or trigger any field!
+  t.mock.timers.tick(60_000);
+  r.dwellStill(3000);
+  assert.equal(r.p.data.billVisible, true);
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.equal(r.p.data.pointerArmed, false);
+  assert.equal(r.p.data.pointerProgressPct, 0);
+
+  // Moving head to action-confirm (left: 2%..49%, top: 83%..98% => center ~(122, 318)) arms dwell.
+  r.movePointerTo(122, 318);
+  assert.equal(r.p.data.pointerArmed, true);
+  assert.equal(r.p.data.pointerFocus, 'action-confirm');
+  // Halfway through 1s dwell: still pending with visible progress.
+  r.dwellStill(500);
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.ok(r.p.data.pointerProgressPct > 30 && r.p.data.pointerProgressPct < 90);
+  // Complete 1s dwell -> triggers confirm and stops gyroscope!
+  r.dwellStill(600);
   assert.equal(r.p.data.resultState, 'confirmed');
-  assert.equal(r.p.data.resultCountdown, 0);
-  assert.equal(r.p.data.resultMessage, '已记为未入账单据，即将返回取景…');
-  // Duplicate presses while transitioning are ignored.
-  assert.equal(r.p.confirmResult(), false);
-  assert.equal(await r.p.discardResult(), false);
-  t.mock.timers.tick(1200);
-  await flush();
-  assert.equal(r.p.data.billVisible, false);
-  assert.equal(r.p.data.captureState, 'previewing');
-  assert.equal(r.counts().requests, 2);
-});
-
-test('10 seconds of inactivity automatically records as unposted receipt and returns to live preview', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
-  assert.equal(r.p.data.resultCountdown, 10);
-  for (let i = 0; i < 5; i++) t.mock.timers.tick(1000);
-  assert.equal(r.p.data.resultState, 'pending');
-  assert.equal(r.p.data.resultCountdown, 5);
-  assert.equal(r.p.data.resultMessage, '5秒后自动记为未入账单据');
-  for (let i = 0; i < 4; i++) t.mock.timers.tick(1000);
-  assert.equal(r.p.data.resultState, 'pending');
-  assert.equal(r.p.data.resultCountdown, 1);
-  t.mock.timers.tick(1000);
-  assert.equal(r.p.data.resultState, 'confirmed');
-  assert.equal(r.p.data.resultMessage, '已自动记为未入账单据，即将返回取景…');
   assert.equal(r.counts().discards, 0);
+  assert.equal(r.counts().gyroStops, 1);
   t.mock.timers.tick(1200);
   await flush();
   assert.equal(r.p.data.billVisible, false);
@@ -255,138 +341,253 @@ test('10 seconds of inactivity automatically records as unposted receipt and ret
   assert.equal(r.counts().requests, 2);
 });
 
-test('temple swipe cycles confirm, note and discard, deduplicates axis aliases and resets 10s inactivity timer', async t => {
+test('entering amount keypad disarms dwell until head moves, edits via pointer keypad and saves draft', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
-  for (let i = 0; i < 7; i++) t.mock.timers.tick(1000);
-  assert.equal(r.p.data.resultCountdown, 3);
-  const swipe = key('ArrowRight');
-  r.p.onKeyUp(swipe);
-  assert.equal(swipe.prevented, true);
-  assert.equal(r.p.data.selectedAction, 'note');
-  assert.equal(r.p.data.resultCountdown, 10);
-  // Axis alias within 200ms is ignored.
-  r.advance(20);
-  r.p.onKeyUp(key('ArrowDown'));
-  assert.equal(r.p.data.selectedAction, 'note');
-  // Next swipe moves to discard.
-  r.advance(250);
-  r.p.onKeyUp(key('ArrowRight'));
-  assert.equal(r.p.data.selectedAction, 'discard');
-  // Swiping left returns to note, then confirm.
-  r.advance(250);
-  r.p.onKeyUp(key('ArrowLeft'));
-  assert.equal(r.p.data.selectedAction, 'note');
-  r.advance(250);
-  r.p.onKeyUp(key('ArrowLeft'));
-  assert.equal(r.p.data.selectedAction, 'confirm');
+  // Move pointer to field-amount (left: 2%..57%, top: 29%..45% => center ~(142, 130)) and dwell 1s.
+  r.movePointerTo(142, 130);
+  r.dwellStill(1100);
+  assert.equal(r.p.data.resultView, 'amount');
+  assert.equal(r.p.data.keypadRaw, '1234.25');
+  assert.equal(r.p.data.pointerArmed, false);
+
+  // Staying still for 2.5s right after entering keypad must NOT press any key under center!
+  r.dwellStill(2500);
+  assert.equal(r.p.data.keypadRaw, '1234.25');
+  assert.equal(r.p.data.pointerArmed, false);
+
+  // Move to Clear (#num-clear: col 3 left=75.5%..98% => 416, row 1 top=41%..58% => 174) and dwell 1s.
+  r.movePointerTo(416, 174);
+  assert.equal(r.p.data.pointerArmed, true);
+  r.dwellStill(1100);
+  assert.equal(r.p.data.keypadRaw, '');
+  // Enter 8, 8, 0 via pointer manual confirm / dwell.
+  r.movePointerTo(181, 107); // #num-8 (col 1: 26.5..49% => 181, row 0: 22..39% => 107)
+  r.p.onKeyDown(key('Enter')); r.p.onKeyUp(key('Enter'));
+  r.p.onKeyDown(key('Enter')); r.p.onKeyUp(key('Enter'));
+  r.movePointerTo(64, 308); // #num-0 (col 0: 2..24.5% => 64, row 3: 79..96% => 308)
+  r.dwellStill(1100);
+  assert.equal(r.p.data.keypadRaw, '880');
+  // Dwell on OK (#num-ok: col 3 => 416, row 2: 60..77% => 241).
+  r.movePointerTo(416, 241);
+  r.dwellStill(1100);
+  await flush();
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.pointerArmed, false); // Returned to summary -> disarmed again!
+  assert.equal(r.p.data.bill.amountText, '880');
+  assert.equal(r.counts().draftSaves, 1);
+  assert.equal(r.savedDraftPayloads[0].values.amount, '880');
 });
 
-test('discarding deletes the receipt from Flow Ledger, stops auto-confirm and reopens preview', async t => {
+test('date picker supports stepper, quick today/yesterday, month & day grid selection with motion-arming on each view switch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
-  r.p.onKeyUp(key('ArrowLeft'));
-  assert.equal(r.p.data.selectedAction, 'discard');
-  r.p.onKeyDown(key('Enter'));
-  assert.equal(await r.p.onKeyUp(key('Enter')), true);
-  assert.equal(r.counts().discards, 1);
-  assert.deepEqual(r.discardedIds, [DEFAULT_RECEIPT_ID]);
-  assert.equal(r.p.data.resultState, 'discarded');
-  assert.equal(r.p.data.resultMessage, '已放弃，未记录到知产，即将返回取景…');
-  t.mock.timers.tick(1200);
+  // Open date picker via tap/target.
+  r.p.onTargetTap(tapTarget('field-expenseDate'));
+  assert.equal(r.p.data.resultView, 'date');
+  assert.equal(r.p.data.dateMode, 'main');
+  assert.equal(r.p.data.dateIso, '2026-11-13');
+  assert.equal(r.p.data.pointerArmed, false);
+  // Staying still never triggers any button.
+  r.dwellStill(2000);
+  assert.equal(r.p.data.dateIso, '2026-11-13');
+
+  // Quick yesterday (clock is 2026-12-25 -> 2026-12-24).
+  r.p.handlePointerTarget('date-yesterday');
+  assert.equal(r.p.data.dateIso, '2026-12-24');
+  // Open month grid -> disarms dwell!
+  r.movePointerTo(240, 172); // arm first
+  r.movePointerTo(300, 172);
+  assert.equal(r.p.data.pointerArmed, true);
+  r.p.handlePointerTarget('date-pick-month');
+  assert.equal(r.p.data.dateMode, 'month');
+  assert.equal(r.p.data.pointerArmed, false);
+  r.p.handlePointerTarget('date-m-2');
+  assert.equal(r.p.data.dateMode, 'main');
+  assert.equal(r.p.data.dateIso, '2026-02-24');
+
+  // Open day grid -> page 1 (17-28日) -> switch to page 0 (1-16日) -> pick day 8.
+  r.p.handlePointerTarget('date-pick-day');
+  assert.equal(r.p.data.dateMode, 'day');
+  assert.equal(r.p.data.dateDayPage, 1);
+  assert.equal(r.p.data.pointerArmed, false);
+  r.p.handlePointerTarget('date-day-page');
+  assert.equal(r.p.data.dateDayPage, 0);
+  r.p.handlePointerTarget('date-d-8');
+  assert.equal(r.p.data.dateMode, 'main');
+  assert.equal(r.p.data.dateIso, '2026-02-08');
+
+  // Commit date -> saves draft and returns to summary.
+  r.p.handlePointerTarget('date-ok');
   await flush();
-  assert.equal(r.p.data.billVisible, false);
-  assert.equal(r.p.data.captureState, 'previewing');
-  assert.equal(r.counts().requests, 2);
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.bill.expenseDate, '2026-02-08');
+  assert.equal(r.counts().draftSaves, 1);
+  assert.equal(r.savedDraftPayloads[0].values.expenseDate, '2026-02-08');
+});
+
+test('category, currency and account pickers load reviewOptions, paginate, allow clearing account and persist drafts', async t => {
+  const r = page(); t.after(() => r.p.onUnload()); await r.p.onReady(); await r.p.capture();
+  await flush(); // let preloaded reviewOptions resolve
+  assert.equal(r.counts().optionLoads, 1);
+
+  // Category: 12 items -> 2 pages. Turn to page 2 and pick '旅行' (travel).
+  await r.p.handlePointerTarget('field-category');
+  assert.equal(r.p.data.resultView, 'choice');
+  assert.equal(r.p.data.choiceTotalPages, 2);
+  assert.equal(r.p.data.pointerArmed, false);
+  r.p.handlePointerTarget('choice-next');
+  assert.equal(r.p.data.choicePage, 1);
+  assert.equal(r.p.data.pointerArmed, false);
+  const travelCard = r.p.data.choiceCards.find(c => c.value === 'travel');
+  assert.ok(travelCard);
+  r.p.handlePointerTarget(travelCard.id);
+  await flush();
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.bill.category, '旅行');
+
+  // Currency: pick USD.
+  await r.p.handlePointerTarget('field-currencyCode');
+  const usdCard = r.p.data.choiceCards.find(c => c.value === 'USD');
+  r.p.handlePointerTarget(usdCard.id);
+  await flush();
+  assert.equal(r.p.data.bill.currencyCode, 'USD');
+
+  // Account: pick ACCOUNT_1, then reopen and clear it.
+  await r.p.handlePointerTarget('field-account');
+  assert.ok(r.p.data.choiceFooter.some(f => f.id === 'choice-clear'));
+  r.p.handlePointerTarget(r.p.data.choiceCards[0].id);
+  await flush();
+  assert.equal(r.p.data.bill.account, '常用支付卡');
+  assert.equal(r.savedDraftPayloads.at(-1).values.accountId, ACCOUNT_1);
+
+  await r.p.handlePointerTarget('field-account');
+  r.p.handlePointerTarget('choice-clear');
+  await flush();
+  assert.equal(r.p.data.bill.account, '');
+  assert.equal(r.savedDraftPayloads.at(-1).values.accountId, '');
+});
+
+test('pointer stays responsive across consecutive dwell edits and confirm without re-querying Ink nodes at 60Hz', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = page(); t.after(() => r.p.onUnload());
+  let queryCalls = 0;
+  r.p.querySelector = sel => {
+    queryCalls++;
+    if (sel === '#bill-screen') return { clientWidth: 480, clientHeight: 352 };
+    return null;
+  };
+  await r.p.onReady(); await r.p.capture();
+  await flush();
+  // First dwell edit: category -> food (餐饮).
+  r.movePointerTo(376, 130); // #field-category
+  r.dwellStill(1100);
+  assert.equal(r.p.data.resultView, 'choice');
+  assert.equal(r.p.data.pointerArmed, false);
+  r.movePointerTo(64, 112); // #choice-0 (餐饮)
+  r.dwellStill(1100);
+  await flush();
+  assert.equal(r.p.data.resultView, 'summary');
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.equal(r.p.data.bill.category, '餐饮');
+  assert.equal(r.p.data.pointerArmed, false);
+  const queriesAfterFirstEdit = queryCalls;
+
+  // Second consecutive dwell action: move head to confirm (#action-confirm) and dwell 1s.
+  r.movePointerTo(122, 318);
+  assert.equal(r.p.data.pointerArmed, true);
+  assert.equal(r.p.data.pointerFocus, 'action-confirm');
+  r.dwellStill(1100);
+  assert.equal(r.p.data.resultState, 'confirmed');
+  // 60Hz gyroscope readings must never query Ink DOM nodes.
+  assert.equal(queryCalls, queriesAfterFirstEdit);
 });
 
 const spoken = (...parts) => ({ results: parts.map(([transcript, isFinal = true]) => Object.assign([{ transcript }], { isFinal })) });
 
-test('voice note button records via lexical SpeechRecognition, pauses countdown, organizes note via AI and saves draft to Flow Ledger', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('merchant and note fields both keep voice input via lexical SpeechRecognition with strict AI field scoping and draft save', async t => {
   const speech = { starts: 0, stops: 0, aborts: 0, start() { this.starts++; }, stop() { this.stops++; }, abort() { this.aborts++; } };
   const r = page({
     lexicalSpeechOnly: true,
     speechFactory: () => speech,
-    correct: async values => ({
-      values: { ...values, amount: '9999', note: '团队聚餐报销' },
-      changedFields: ['amount', 'note'],
+    correct: async (values, transcript, options) => ({
+      values: { ...values, amount: '9999', [options.targetField]: options.targetField === 'merchant' ? '西友本八幡店' : '团队聚餐报销' },
+      changedFields: ['amount', options.targetField],
       warnings: [],
       fieldOutcome: 'matched',
     }),
   });
   t.after(() => r.p.onUnload());
   await r.p.onReady(); await r.p.capture();
-  // Move focus from confirm -> note and press Enter.
-  r.p.onKeyUp(key('ArrowRight'));
-  assert.equal(r.p.data.selectedAction, 'note');
-  r.p.onKeyDown(key('Enter'));
-  const voiceRun = r.p.onKeyUp(key('Enter'));
-  assert.equal(speech.starts, 1);
-  assert.equal(r.p.data.voiceActive, true);
-  assert.equal(r.p.data.voiceState, 'listening');
-  assert.equal(r.p.data.selectedAction, 'stop');
-  // Countdown is paused while recording: advancing 15s must not auto-confirm.
-  for (let i = 0; i < 15; i++) t.mock.timers.tick(1000);
-  assert.equal(r.p.data.billVisible, true);
-  assert.equal(r.p.data.voiceActive, true);
-  // Live interim + final speech updates transcript without submitting early.
-  speech.onresult(spoken(['和同事一起吃的团队聚餐', false]));
-  assert.equal(r.p.data.voiceTranscript, '和同事一起吃的团队聚餐');
-  assert.equal(r.counts().corrections, 0);
-  // Manual stop flushes final transcript.
-  r.advance(1000);
-  r.p.onKeyDown(key('Enter'));
-  assert.equal(r.p.onKeyUp(key('Enter')), true);
-  assert.equal(speech.stops, 1);
-  assert.equal(r.p.data.voiceState, 'stopping');
-  speech.onresult(spoken(['和同事一起吃的团队聚餐，要走报销', true]));
+
+  // Edit merchant via voice.
+  const merchantRun = r.p.handlePointerTarget('field-merchant');
+  assert.equal(r.p.data.resultView, 'voice');
+  assert.equal(r.p.data.voiceField, 'merchant');
+  assert.equal(r.p.data.pointerArmed, false);
+  // Staying still in voice view never triggers stop/cancel.
+  r.dwellStill(2500);
+  assert.equal(speech.stops, 0);
+  assert.equal(speech.aborts, 0);
+  speech.onresult(spoken(['西友本八幡店', true]));
+  r.p.handlePointerTarget('voice-stop');
   speech.onend();
-  await voiceRun;
+  await merchantRun;
   await flush();
-  // AI correction is scoped strictly to note (amount tampering ignored) and persisted via saveDraft.
-  assert.equal(r.counts().corrections, 1);
-  assert.equal(r.correctionCalls[0].targetField, 'note');
-  assert.equal(r.counts().draftSaves, 1);
-  assert.equal(r.savedDraftPayloads[0].receiptId, DEFAULT_RECEIPT_ID);
-  assert.equal(r.savedDraftPayloads[0].values.note, '团队聚餐报销');
-  assert.equal(r.savedDraftPayloads[0].values.amount, '1234.25');
-  assert.equal(r.p.data.voiceActive, false);
+  assert.equal(r.correctionCalls[0].targetField, 'merchant');
+  assert.equal(r.p.data.bill.merchant, '西友本八幡店');
+  assert.equal(r.p.data.bill.amountText, '1,234.25'); // amount tampering ignored
+
+  // Edit note via voice.
+  const noteRun = r.p.handlePointerTarget('field-note');
+  assert.equal(r.p.data.resultView, 'voice');
+  assert.equal(r.p.data.voiceField, 'note');
+  speech.onresult(spoken(['团队聚餐要走报销', true]));
+  r.p.handlePointerTarget('voice-stop');
+  speech.onend();
+  await noteRun;
+  await flush();
+  assert.equal(r.correctionCalls[1].targetField, 'note');
   assert.equal(r.p.data.bill.note, '团队聚餐报销');
-  assert.equal(r.p.data.bill.amountText, '1,234.25');
-  assert.equal(r.p.data.resultNotice, '备注已写入：团队聚餐报销');
-  assert.equal(r.p.data.resultState, 'pending');
-  assert.equal(r.p.data.selectedAction, 'confirm');
-  assert.equal(r.p.data.resultCountdown, 10);
+  assert.equal(r.counts().draftSaves, 2);
 });
 
-test('cancelling voice note via Backspace or Cancel returns to result screen without modifying note or leaving page', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('Backspace cancels sub-editors back to summary without leaving page, and ArrowUp re-centers and disarms dwell', async t => {
   const speech = { starts: 0, stops: 0, aborts: 0, start() { this.starts++; }, stop() { this.stops++; }, abort() { this.aborts++; } };
   const r = page({ speechFactory: () => speech });
   t.after(() => r.p.onUnload());
   await r.p.onReady(); await r.p.capture();
-  const voiceRun = r.p.startVoiceNote();
-  assert.equal(r.p.data.voiceActive, true);
-  const back = key('Backspace');
-  r.p.onKeyUp(back);
-  assert.equal(back.prevented, true);
+
+  // Voice Backspace cancels back to summary.
+  const voiceRun = r.p.handlePointerTarget('field-note');
+  const back1 = key('Backspace');
+  r.p.onKeyUp(back1);
+  assert.equal(back1.prevented, true);
   await voiceRun;
   assert.equal(speech.aborts, 1);
   assert.equal(r.p.data.billVisible, true);
-  assert.equal(r.p.data.voiceActive, false);
-  assert.equal(r.p.data.bill.note, '');
-  assert.equal(r.counts().corrections, 0);
-  assert.equal(r.counts().draftSaves, 0);
-  assert.match(r.p.data.resultMessage, /已取消语音备注/);
+  assert.equal(r.p.data.resultView, 'summary');
+
+  // Keypad Backspace cancels back to summary.
+  r.p.handlePointerTarget('field-amount');
+  const back2 = key('Backspace');
+  r.p.onKeyUp(back2);
+  assert.equal(back2.prevented, true);
+  assert.equal(r.p.data.resultView, 'summary');
+
+  // Arm pointer, then press ArrowUp -> re-centers and disarms dwell.
+  r.movePointerTo(120, 120);
+  assert.equal(r.p.data.pointerArmed, true);
+  const up = key('ArrowUp');
+  r.p.onKeyUp(up);
+  assert.equal(up.prevented, true);
+  assert.equal(r.p.data.pointerArmed, false);
 });
 
-test('if saving the AI-organized note fails, clicking confirm retries saving before returning to preview', async t => {
+test('if saving a field edit fails, clicking confirm retries saving before returning to preview', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let saveAttempts = 0;
-  const speech = { start() {}, stop() {}, abort() {} };
   const r = page({
-    speechFactory: () => speech,
     saveDraft: async payload => {
       if (++saveAttempts === 1) throw new Error('NETWORK_ERROR');
       return { receiptId: payload.receiptId, revision: 1, values: payload.values, requestKey: payload.requestKey, saved: true };
@@ -394,31 +595,24 @@ test('if saving the AI-organized note fails, clicking confirm retries saving bef
   });
   t.after(() => r.p.onUnload());
   await r.p.onReady(); await r.p.capture();
-  const voiceRun = r.p.startVoiceNote();
-  r.advance(1000);
-  r.p.stopVoiceNote();
-  speech.onresult(spoken(['买咖啡', true]));
-  speech.onend();
-  await voiceRun;
+  r.p.handlePointerTarget('field-amount');
+  r.p.handlePointerTarget('num-clear');
+  r.p.handlePointerTarget('num-5');
+  r.p.handlePointerTarget('num-0');
+  r.p.handlePointerTarget('num-ok');
   await flush();
-  assert.equal(r.p.data.bill.note, '整理后：买咖啡');
+  assert.equal(r.p.data.bill.amountText, '50');
   assert.equal(r.p.data.resultState, 'failed');
   assert.match(r.p.data.resultMessage, /写入知产失败/);
-  // Auto-confirm stays paused while failed.
-  for (let i = 0; i < 15; i++) t.mock.timers.tick(1000);
-  assert.equal(r.p.data.billVisible, true);
-  // Clicking confirm retries saveDraft and succeeds.
-  r.advance(1000);
   assert.equal(await r.p.confirmResult(), true);
   assert.equal(saveAttempts, 2);
   assert.equal(r.p.data.resultState, 'confirmed');
-  assert.match(r.p.data.resultMessage, /备注已保存/);
   t.mock.timers.tick(1200);
   await flush();
   assert.equal(r.p.data.captureState, 'previewing');
 });
 
-test('discard failure pauses auto-confirm, displays actionable error and allows retry or confirm', async t => {
+test('discarding deletes receipt from Flow Ledger, stops gyroscope and reopens preview; failure stays retryable', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let attempts = 0;
   const r = page({
@@ -431,20 +625,32 @@ test('discard failure pauses auto-confirm, displays actionable error and allows 
   assert.equal(await r.p.discardResult(), false);
   assert.equal(r.p.data.resultState, 'failed');
   assert.equal(r.p.data.resultMessage, '后端尚未部署放弃接口，请更新后端后重试');
-  // Countdown must stay paused so failed discard never silently auto-confirms.
-  t.mock.timers.tick(15000);
-  assert.equal(r.p.data.billVisible, true);
-  assert.equal(r.p.data.resultState, 'failed');
-  // Retrying discard succeeds and returns to preview.
-  r.advance(1000);
   assert.equal(await r.p.discardResult(), true);
+  assert.equal(r.counts().discards, 2);
+  assert.deepEqual(r.discardedIds, [DEFAULT_RECEIPT_ID, DEFAULT_RECEIPT_ID]);
   assert.equal(r.p.data.resultState, 'discarded');
   t.mock.timers.tick(1200);
   await flush();
+  assert.equal(r.p.data.billVisible, false);
   assert.equal(r.p.data.captureState, 'previewing');
 });
 
-test('hiding or unloading cancels countdown, return timer and in-flight discard cleanly', async t => {
+test('missing Gyroscope pauses pointer gracefully while direct tap editing and confirm remain usable', async t => {
+  const r = page({ missingGyro: true });
+  t.after(() => r.p.onUnload());
+  await r.p.onReady(); await r.p.capture();
+  assert.equal(r.p.data.pointerPaused, true);
+  assert.ok(r.p.data.pointerError);
+  r.p.onTargetTap(tapTarget('field-amount'));
+  assert.equal(r.p.data.resultView, 'amount');
+  r.p.onTargetTap(tapTarget('num-cancel'));
+  assert.equal(r.p.data.resultView, 'summary');
+  r.advance(1000);
+  assert.equal(r.p.onTargetTap(tapTarget('action-confirm')), true);
+  assert.equal(r.p.data.resultState, 'confirmed');
+});
+
+test('hiding or unloading stops gyroscope, cancels return timer and aborts in-flight discard cleanly', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pendingDelete = deferred();
   let aborted = false;
@@ -455,9 +661,11 @@ test('hiding or unloading cancels countdown, return timer and in-flight discard 
     },
   });
   await r.p.onReady(); await r.p.capture();
+  assert.equal(r.counts().gyroStarts, 1);
   const run = r.p.discardResult();
   r.p.onUnload();
   assert.equal(aborted, true);
+  assert.ok(r.counts().gyroStops >= 1);
   const count = r.counts().updates;
   pendingDelete.resolve({ discarded: true });
   assert.equal(await run, false);
@@ -484,8 +692,7 @@ test('a real candidate with only an amount shows no synthetic date, merchant, cu
   assert.equal(r.p.data.resultNotice, '');
 });
 
-test('history-autofilled recognition response displays Chinese category label, account name and autofill warning on read-only result screen', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('history-autofilled recognition response displays Chinese category label, account name and autofill warning', async t => {
   const r = page({
     recognize: async () => ({
       status: 200,
@@ -496,7 +703,7 @@ test('history-autofilled recognition response displays Chinese category label, a
         currencyCode: 'JPY',
         merchant: 'LAWSON 渋谷店',
         category: 'groceries',
-        accountId: '550e8400-e29b-41d4-a716-446655440000',
+        accountId: ACCOUNT_1,
         accountName: '常用支付卡',
         warnings: [
           '请对照原图核对金额、日期、币种和商户，分类由你选择。',
@@ -516,7 +723,6 @@ test('history-autofilled recognition response displays Chinese category label, a
   assert.equal(r.p.data.bill.account, '常用支付卡');
   assert.equal(r.p.data.resultNotice, '已参考过往近似单据（lawson渋谷店）补全币种、分类、支付账户，请对照原图核对。');
   assert.equal(r.p.data.resultState, 'pending');
-  assert.equal(r.p.data.selectedAction, 'confirm');
 });
 
 test('the recognized bill retains its private archive identifier and clears it when leaving', async t => {
@@ -670,12 +876,13 @@ test('old video callbacks cannot stop or relabel a new automatic preview', async
   assert.equal(r.p.data.captureState, 'previewing');
 });
 
-test('host return clears the camera and bill while leaving the host back action available and keeping recognized receipt intact', async () => {
+test('host return clears the camera, gyroscope and bill while leaving the host back action available and keeping recognized receipt intact', async () => {
   for (const phase of ['preview', 'bill']) {
     const r = page(); await r.p.onReady(); if (phase === 'bill') await r.p.capture();
     const event = key('Backspace'); r.p.onKeyUp(event); assert.equal(event.prevented, false);
     assert.equal(r.p.data.billVisible, false); assert.equal(r.p.recognition.snapshot().result, null); assert.equal(r.counts().stops, 1);
     assert.equal(r.counts().discards, 0);
+    if (phase === 'bill') assert.ok(r.counts().gyroStops >= 1);
     r.p.onUnload();
   }
 });

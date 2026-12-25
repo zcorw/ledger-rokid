@@ -5,12 +5,18 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check aiui/lib/capture.js && node --check aiui/lib/viewfinder.js && node --check aiui/lib/photo-display.js && node --check aiui/app.js && node --check aiui/lib/review.js && node --check aiui/lib/bill-presentation.js && node --check aiui/lib/field-review.js && node --check aiui/lib/head-navigation.js && node --check aiui/lib/voice-review.js && node --check aiui/lib/receipt-candidate.js && node --check aiui/lib/receipt-recognition.js && node --check aiui/lib/receipt-api.js && node --check aiui/lib/receipt-credential-store.js && node --check aiui/lib/receipt-image.js && node --check aiui/lib/submission.js && node --check aiui/lib/receipt-flow.js && node --check preview/chain.js && node --check preview/review.js"
+    "check": "npx rokid-head-pointer check && node --check aiui/lib/head-pointer.js && node --check aiui/lib/amount-keypad.js && node --check aiui/lib/date-picker.js && node --check aiui/lib/result-pointer.js && node --check aiui/lib/capture.js && node --check aiui/lib/viewfinder.js && node --check aiui/lib/photo-display.js && node --check aiui/app.js && node --check aiui/lib/review.js && node --check aiui/lib/bill-presentation.js && node --check aiui/lib/field-review.js && node --check aiui/lib/head-navigation.js && node --check aiui/lib/voice-review.js && node --check aiui/lib/receipt-candidate.js && node --check aiui/lib/receipt-recognition.js && node --check aiui/lib/receipt-api.js && node --check aiui/lib/receipt-credential-store.js && node --check aiui/lib/receipt-image.js && node --check aiui/lib/submission.js && node --check aiui/lib/receipt-flow.js && node --check preview/chain.js && node --check preview/review.js",
+    "build": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && aix pack \"./aiui\" -o dist/agent.aix",
+    "prebuild": "rokid-head-pointer sync"
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
-    "playwright": "1.56.1"
+    "playwright": "1.56.1",
+    "rokid-head-pointer": "^0.3.1"
+  },
+  "rokidHeadPointer": {
+    "agentDir": "aiui"
   }
 }

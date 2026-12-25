@@ -584,6 +584,86 @@ test('Backspace cancels sub-editors back to summary without leaving page, and Ar
   assert.equal(r.p.data.pointerArmed, false);
 });
 
+test('long-pressing temple (touch wakeup clickAiAssist or held Enter/GlobalHook >= 500ms) re-centers pointer without confirming', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = page(); t.after(() => r.p.onUnload());
+  await r.p.onReady();
+  // During camera preview, touch wakeup is NOT intercepted.
+  const previewWake = { keyword: 'clickAiAssist', prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(r.p.onVoiceWakeup(previewWake), false);
+  assert.equal(previewWake.prevented, false);
+
+  await r.p.capture();
+  // Move pointer onto action-confirm (bottom left) so accidental confirm would be immediately visible.
+  r.movePointerTo(122, 318);
+  assert.equal(r.p.data.pointerArmed, true);
+  assert.equal(r.p.data.pointerFocus, 'action-confirm');
+
+  // 1) Rokid Glasses touch wakeup (clickAiAssist) intercepts default action and re-centers pointer.
+  const touchWake = { keyword: 'clickAiAssist', prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(r.p.onVoiceWakeup(touchWake), true);
+  assert.equal(touchWake.prevented, true);
+  assert.equal(r.p.data.pointerX, 240);
+  assert.equal(r.p.data.pointerY, 176);
+  assert.equal(r.p.data.pointerArmed, false);
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.match(r.p.data.resultMessage, /指针已回正/);
+
+  // Voice wakeup keyword ("乐奇") is NOT intercepted.
+  const voiceWake = { keyword: '乐奇', prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(r.p.onVoiceWakeup(voiceWake), false);
+  assert.equal(voiceWake.prevented, false);
+
+  // 2) Holding Enter >= 500ms re-centers pointer and releasing Enter does NOT trigger confirm.
+  r.movePointerTo(122, 318);
+  assert.equal(r.p.data.pointerArmed, true);
+  assert.equal(r.p.data.pointerFocus, 'action-confirm');
+  r.p.onKeyDown(key('Enter'));
+  t.mock.timers.tick(500);
+  assert.equal(r.p.data.pointerX, 240);
+  assert.equal(r.p.data.pointerY, 176);
+  assert.equal(r.p.data.pointerArmed, false);
+  const upAfterLong = key('Enter');
+  r.p.onKeyUp(upAfterLong);
+  assert.equal(upAfterLong.prevented, true);
+  assert.equal(r.p.data.resultState, 'pending');
+
+  // 3) Holding GlobalHook >= 500ms also re-centers pointer; short GlobalHook does not confirm.
+  r.movePointerTo(122, 318);
+  r.p.onKeyDown(key('GlobalHook'));
+  t.mock.timers.tick(200);
+  r.p.onKeyUp(key('GlobalHook'));
+  assert.equal(r.p.data.resultState, 'pending');
+  assert.notEqual(r.p.data.pointerX, 240);
+  r.p.onKeyDown(key('GlobalHook'));
+  t.mock.timers.tick(500);
+  assert.equal(r.p.data.pointerX, 240);
+  assert.equal(r.p.data.pointerY, 176);
+  assert.equal(r.p.data.pointerArmed, false);
+  r.p.onKeyUp(key('GlobalHook'));
+  assert.equal(r.p.data.resultState, 'pending');
+
+  // 3b) Holding Enter when OS fires clickAiAssist before 500ms still swallows the trailing Enter keyup.
+  r.movePointerTo(122, 318);
+  r.p.onKeyDown(key('Enter'));
+  t.mock.timers.tick(300);
+  const midWake = { keyword: 'clickAiAssist', prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(r.p.onVoiceWakeup(midWake), true);
+  assert.equal(midWake.prevented, true);
+  assert.equal(r.p.data.pointerX, 240);
+  const upAfterWake = key('Enter');
+  r.p.onKeyUp(upAfterWake);
+  assert.equal(upAfterWake.prevented, true);
+  assert.equal(r.p.data.resultState, 'pending');
+
+  // 4) Short tap Enter (< 500ms) still confirms hovered target normally.
+  r.movePointerTo(122, 318);
+  r.p.onKeyDown(key('Enter'));
+  t.mock.timers.tick(100);
+  r.p.onKeyUp(key('Enter'));
+  assert.equal(r.p.data.resultState, 'confirmed');
+});
+
 test('if saving a field edit fails, clicking confirm retries saving before returning to preview', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let saveAttempts = 0;

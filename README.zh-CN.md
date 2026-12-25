@@ -10,7 +10,7 @@ Rokid AIUI 收据拍摄与识别智能体，配合 Flow Ledger 2 使用。
 - 单击后在保持 4:3 高清实时预览流（`2688×2016 @ 15fps`，成片竖屏 `2016×2688` 以配合泛焦镜头在 ~50cm 距离清晰合焦，`<video object-fit="contain">`，附带建流后 800ms AE 稳定保护）活跃的情况下，直接通过作用域内的 `new ImageCapture(track).takePhoto()` 获取 `image/jpeg` Blob（不依赖 `Canvas`/`OffscreenCanvas`，不跨客户端切到 `wx.takePhoto`，与 4:3 预览视场 100% 重合），随即释放预览流并自动发送 AI 识别。仅当无 `takePhoto()` 但有 `grabFrame()` 与离屏 `Canvas` 时走截帧编码，仅当运行时完全缺少 `ImageCapture` 时才回退到 `wx.media.createCameraContext().takePhoto({ quality: 'high', mode: 'default', enableSystemPreview: false })`。识别期间显示定格画面。
 - 首次使用需在拍照前，通过手机登录[知产设备授权页](https://ledger.zcorw.xyz/receipt-devices)，输入眼镜上的绑定码并确认。授权仅用于收据识别，长期有效，直到撤销或修改账号密码。凭证保存在按 Agent 隔离的本地存储中，退出或重启眼镜后自动恢复；清除 Agent 数据后需重新授权。
 - JPEG、PNG、WebP 原始字节不转换，经 HTTPS 上传，与识别单据一起私有保存在 VPS（状态为 `已识别 · 未入账`）；后端只对识别副本另行转换。识别成功后在拍摄页只读展示实际账单内容（商户、金额、时间、币种）。未确认字段（含金额）直接留空，不填示例值或占位符，不自动入账。
-- **头部指针全字段修改与 1 秒停留确认**：基于 `rokid-head-pointer`（`npx rokid-head-pointer sync` 自动同步 Ink 绝对定位布局），进入确认页或任意子编辑页（金额键盘、日期选择器、选项选择页、语音页，及翻页/返回）时先回中并禁用停留自动点击，仅在检测到明确头部移动后激活 1 秒停留自动触发（同时支持镜腿 `Enter` 立即确认当前指针目标、`ArrowUp` 回中、`Backspace` 返回上一级）。
+- **头部指针全字段修改与 1 秒停留确认**：基于 `rokid-head-pointer`（`npx rokid-head-pointer sync` 自动同步 Ink 绝对定位布局），进入确认页或任意子编辑页（金额键盘、日期选择器、选项选择页、语音页，及翻页/返回）时先回中并禁用停留自动点击，仅在检测到明确头部移动后激活 1 秒停留自动触发（同时支持镜腿 `Enter` 短按立即确认当前指针目标、**长按镜腿**或 `ArrowUp` 将指针回正、`Backspace` 返回上一级）。
   - **商户 / 备注**：保留本地持续语音识别（`SpeechRecognition`，手动结束收音）+ 后端 AI 定向整理（`POST /api/v1/receipt-devices/review-correction`，`targetField` 严格隔离）。
   - **金额**：4×4 指针数字键盘（`0-9`、`00`、`.`、退格、清空、确定、取消，校验正数及整数/小数位数）。
   - **日期**：指针日期选择器（年/月/日步进、今天/昨天快捷项，支持一键展开 12 月网格与分页日网格点选，自动处理闰年与月末天数约束）。

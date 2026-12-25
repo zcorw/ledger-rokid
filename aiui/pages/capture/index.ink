@@ -20,6 +20,7 @@ import { DWELL_MS, MOTION_ARM_PX, DEFAULT_STAGE, SUMMARY_TARGETS, DATE_MAIN_TARG
 const RETURN_TO_PREVIEW_MS = 1200;
 const POINTER_INSET = 6;
 const POINTER_FRAME_INTERVAL_MS = 33;
+const TEMPLE_LONG_PRESS_MS = 500;
 const normalizeReviewValues = (values = {}) => ({
   amount: typeof values.amount === 'string' ? values.amount : '',
   expenseDate: typeof values.expenseDate === 'string' ? values.expenseDate : '',
@@ -55,6 +56,7 @@ export default {
     this.wantsPreview = false; this.previewStarting = false; this.captureActionBusy = false; this.captureRun = 0;
     this.bindingReady = false; this.bindingRun = 0; this.bindingAbort = null;
     this.lastCaptureInput = null; this.keySequence = 0; this.pendingKeyAction = null;
+    this.templeLongPressTimer = null; this.templeLongPressTriggered = false; this.lastTouchWakeupAt = 0;
     this.pointer = null; this.pointerStage = { ...DEFAULT_STAGE }; this.pointerRunning = false; this.pointerTargetIds = []; this.pointerViewToken = 0;
     this.suppressPointerFrames = false; this.lastPointerFrameAt = 0; this.lastPublishedFrame = null;
     this.motionGate = createMotionGate({ thresholdPx: MOTION_ARM_PX });
@@ -390,7 +392,36 @@ export default {
     this.pointerRunning = false;
     return false;
   },
+  clearTempleLongPress() {
+    if (this.templeLongPressTimer != null) clearTimeout(this.templeLongPressTimer);
+    this.templeLongPressTimer = null;
+    this.templeLongPressTriggered = false;
+  },
+  recenterPointer(source = 'manual') {
+    if (!this.allowCameraAction() || !this.data.billVisible || !this.pointer) return false;
+    this.suppressPointerFrames = true;
+    let snap;
+    try {
+      this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
+      this.pointer.center();
+      snap = this.pointer.snapshot();
+      this.motionGate.reset(snap.x, snap.y);
+      this.lastPointerFrameAt = 0;
+      this.lastPublishedFrame = { x: snap.x, y: snap.y, armed: false, progressPct: 0 };
+    } finally {
+      this.suppressPointerFrames = false;
+    }
+    this.logDiagnostic('[pointer]', { event: 'recenter', source, view: this.data.resultView, x: snap.x, y: snap.y });
+    this.setData({
+      pointerX: snap.x, pointerY: snap.y,
+      pointerFocus: snap.hoverId ? String(snap.hoverId) : '',
+      pointerArmed: false, pointerProgressPct: 0,
+      resultMessage: '指针已回正，转动头部激活停留确认',
+    });
+    return true;
+  },
   stopPointerSensor() {
+    this.clearTempleLongPress();
     this.pointerRunning = false;
     this.lastPointerFrameAt = 0;
     this.lastPublishedFrame = null;
@@ -964,6 +995,7 @@ export default {
   onUnload() {
     this.pageHidden = true; this.pageClosed = true;
     this.pointerViewToken++;
+    this.clearTempleLongPress();
     this.clearResultTimers();
     this.pointerRunning = false;
     this.pointerTargetIds = [];
@@ -981,14 +1013,57 @@ export default {
     if (this.data.canRetry) return 'retry';
     return this.controller?.snapshot().state === 'previewing' ? 'confirm-photo' : null;
   },
+  onVoiceWakeup(event) {
+    if (!this.allowCameraAction() || !this.data.billVisible) return false;
+    this.logDiagnostic('[pointer]', { event: 'voice-wakeup', keyword: String(event?.keyword || '') });
+    if (event?.keyword === 'clickAiAssist') {
+      event?.preventDefault?.();
+      const hadActiveKey = this.templeLongPressTimer != null;
+      this.clearTempleLongPress();
+      if (hadActiveKey) {
+        this.templeLongPressTriggered = true;
+        this.pendingKeyAction = 'ignore';
+      }
+      this.lastTouchWakeupAt = Date.now();
+      return this.recenterPointer('touch-wakeup');
+    }
+    return false;
+  },
   onKeyDown(event) {
-    if (!this.allowCameraAction() || event.repeat || event.code !== 'Enter') return;
+    if (!this.allowCameraAction()) return;
+    if (this.data.billVisible && (event.code === 'Enter' || event.code === 'GlobalHook')) {
+      if (event.repeat) return;
+      this.lastTouchWakeupAt = 0;
+      this.logDiagnostic('[pointer]', { event: 'keydown', code: event.code, view: this.data.resultView });
+      if (event.code === 'Enter') {
+        this.keySequence++;
+        this.pendingKeyAction = this.keyboardAction();
+      }
+      this.clearTempleLongPress();
+      this.templeLongPressTimer = setTimeout(() => {
+        this.templeLongPressTimer = null;
+        if (!this.allowCameraAction() || !this.data.billVisible) return;
+        this.templeLongPressTriggered = true;
+        this.pendingKeyAction = 'ignore';
+        this.recenterPointer('key-longpress:' + event.code);
+      }, TEMPLE_LONG_PRESS_MS);
+      this.templeLongPressTimer?.unref?.();
+      return;
+    }
+    if (event.repeat || event.code !== 'Enter') return;
     this.keySequence++;
     this.pendingKeyAction = this.keyboardAction() || (this.data.billVisible ? null : 'ignore');
   },
   onKeyUp(event) {
     if (!this.allowCameraAction() || event.repeat) return;
+    if (event.code === 'GlobalHook') {
+      const wasLongPress = this.templeLongPressTriggered;
+      this.clearTempleLongPress();
+      if (wasLongPress) { event.preventDefault(); return true; }
+      return false;
+    }
     if (event.code === 'Backspace' || event.code === 'Escape') {
+      this.clearTempleLongPress();
       if (this.data.billVisible && this.data.resultView !== 'summary') {
         event.preventDefault();
         if (this.data.resultView === 'voice') return this.cancelVoiceNote(event);
@@ -1007,24 +1082,19 @@ export default {
     }
     if (this.data.billVisible && event.code === 'ArrowUp') {
       event.preventDefault();
-      if (this.pointer) {
-        this.suppressPointerFrames = true;
-        let snap;
-        try {
-          this.pointer.configure({ autoClick: false, dwellMs: DWELL_MS });
-          this.pointer.center();
-          snap = this.pointer.snapshot();
-          this.motionGate.reset(snap.x, snap.y);
-          this.lastPointerFrameAt = 0;
-          this.lastPublishedFrame = { x: snap.x, y: snap.y, armed: false, progressPct: 0 };
-        } finally {
-          this.suppressPointerFrames = false;
-        }
-        this.setData({ pointerX: snap.x, pointerY: snap.y, pointerFocus: snap.hoverId ? String(snap.hoverId) : '', pointerArmed: false, pointerProgressPct: 0 });
-      }
-      return true;
+      this.clearTempleLongPress();
+      return this.recenterPointer('arrow-up');
     }
     if (event.code !== 'Enter') return;
+    const wasLongPress = this.templeLongPressTriggered;
+    const recentTouchWakeup = this.lastTouchWakeupAt > 0 && (Date.now() - this.lastTouchWakeupAt) < 1000 && this.templeLongPressTimer == null;
+    this.clearTempleLongPress();
+    this.lastTouchWakeupAt = 0;
+    if (this.data.billVisible && (wasLongPress || recentTouchWakeup)) {
+      this.pendingKeyAction = null;
+      event.preventDefault();
+      return true;
+    }
     let action = this.pendingKeyAction || this.keyboardAction();
     const previous = this.lastCaptureInput, elapsed = previous ? Date.now() - previous.time : -1;
     if (!this.pendingKeyAction && previous?.source === 'tap' && previous.keySequence === this.keySequence && elapsed >= 0 && elapsed < 750) action = previous.action;

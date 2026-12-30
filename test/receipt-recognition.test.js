@@ -55,3 +55,40 @@ test('recognition requires a provider and aborts its transport on cancel or clos
     pending.resolve(response()); assert.equal(await run, false);
   }
 });
+
+test('recognition streams progress updates and preserves pendingReceiptId for resume after transient sync failure', async () => {
+  const id = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';
+  const source = photo();
+  const seenOptions = [], snapshots = [];
+  let attempt = 0;
+  const controller = createReceiptRecognitionController({
+    recognize: async (_photo, options) => {
+      seenOptions.push({ requestKey: options.requestKey, resumeReceiptId: options.resumeReceiptId || '' });
+      attempt++;
+      if (attempt === 1) {
+        options.onProgress?.({ phase: 'uploading', stage: 'uploading', label: '正在上传照片到知产…', progress: 22, elapsedMs: 200, pollCount: 0 });
+        options.onProgress?.({ phase: 'recognizing', stage: 'recognizing', label: 'AI正在识别票据…', progress: 60, elapsedMs: 3200, pollCount: 3, receiptId: id });
+        const err = new Error('TIMEOUT');
+        err.receiptId = id;
+        throw err;
+      }
+      options.onProgress?.({ phase: 'recognized', stage: 'recognized', label: '识别完成', progress: 100, elapsedMs: 5000, pollCount: 4, receiptId: id });
+      return { ...response(), receiptId: id };
+    },
+    notify: snap => snapshots.push(snap),
+  });
+
+  assert.equal(await controller.run(source), false);
+  assert.equal(controller.snapshot().state, 'failed');
+  assert.equal(controller.snapshot().error, 'TIMEOUT');
+  assert.equal(controller.snapshot().pendingReceiptId, id);
+  assert.ok(snapshots.some(s => s.progress?.progress === 60 && s.progress?.pollCount === 3));
+
+  assert.equal(await controller.run(source), true);
+  assert.equal(seenOptions[1].resumeReceiptId, id);
+  assert.equal(seenOptions[1].requestKey, seenOptions[0].requestKey);
+  assert.equal(controller.snapshot().state, 'recognized');
+  assert.equal(controller.snapshot().pendingReceiptId, '');
+  assert.equal(controller.snapshot().result.receiptId, id);
+  controller.close();
+});

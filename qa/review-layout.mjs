@@ -101,7 +101,7 @@ async function render(overrides = {}) {
 
 async function renderCamera(fixture) {
   renderedCases++;
-  const context = { billVisible: false, bindingState: 'bound', photoVisible: false, authorizationVisible: false, authorizationUrl: '', authorizationCode: '', previewUrl: '', previewSession: 1, previewStatus: '', message: '', entryHint: '距票面约50cm平放，单击拍照', photoMessage: '', canRetry: false, busy: false, ...fixture };
+  const context = { billVisible: false, bindingState: 'bound', recognitionState: 'idle', recognitionStageText: '', recognitionProgressPct: 0, recognitionMetaText: '', recognitionHasPendingJob: false, photoVisible: false, authorizationVisible: false, authorizationUrl: '', authorizationCode: '', previewUrl: '', previewSession: 1, previewStatus: '', message: '', entryHint: '距票面约50cm平放，单击拍照', photoMessage: '', canRetry: false, busy: false, ...fixture };
   const evaluate = expression => new Function(...Object.keys(context), 'return (' + expression + ');')(...Object.values(context));
   const html = cameraTemplate.replace(/{{([^}]+)}}/g, (_, expression) => escape(evaluate(expression)))
     .replace(/<(\/?)(?:view)\b/g, '<$1div').replace(/<(\/?)(?:text)\b/g, '<$1span');
@@ -131,13 +131,19 @@ try {
     for (const fixture of [
       { name: 'preview-initial', previewUrl: 'blob:synthetic-live-preview', previewStatus: '' },
       { name: 'preview-ready', previewUrl: 'blob:synthetic-live-preview', previewStatus: '实时取景中，滑动可重开' },
-      { name: 'photo-recognizing', photoVisible: true, message: '正在识别账单…', busy: true },
-      { name: 'photo-provider-error', photoVisible: true, message: 'AI服务商返回错误，原图已保存，请稍后重试', canRetry: true },
+      { name: 'photo-recognizing', photoVisible: true, recognitionState: 'recognizing', recognitionStageText: 'AI正在识别票据…', recognitionProgressPct: 68, recognitionMetaText: '已用 9s · 状态同步 #8', message: 'AI正在识别票据…', busy: true },
+      { name: 'photo-provider-error', photoVisible: true, recognitionState: 'failed', message: 'AI服务商返回错误，原图已保存，请稍后重试', canRetry: true },
+      { name: 'photo-sync-retry', photoVisible: true, recognitionState: 'failed', recognitionHasPendingJob: true, message: '同步等待超时，后端可能已识别完成，点击「继续同步」查看', canRetry: true },
     ]) {
       await renderCamera(fixture);
       const surface = await inside(page.locator(fixture.photoVisible ? '.photo-canvas' : '.viewfinder'));
       assert.ok(surface.height >= 24, fixture.name + ': camera/photo must remain visible on compact cards');
-      await inside(page.locator('.hint'));
+      if (fixture.recognitionState === 'recognizing') {
+        await inside(page.locator('.recognition-progress'));
+        await inside(page.locator('.recognition-track'));
+      } else {
+        await inside(page.locator('.hint'));
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true, fixture.name + ': camera controls must fit');
     }
 

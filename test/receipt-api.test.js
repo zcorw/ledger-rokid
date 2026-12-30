@@ -35,6 +35,8 @@ test('native WebP bytes are uploaded unchanged and the archive identifier stays 
 function fixture(overrides = {}) {
   let clock = Date.parse('2026-11-16T00:00:00Z'), pending = 1, starts = 0;
   const calls = [], states = [], encoded = [];
+  const defaultReceiptId = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';
+  let jobPolls = 0;
   const api = createReceiptApi({
     credentialStore: overrides.store || memoryStore(),
     now: () => clock, sleep: async (ms, signal) => { if (signal?.aborted) throw new Error('CANCELLED'); clock += ms; },
@@ -45,17 +47,28 @@ function fixture(overrides = {}) {
       const custom = await overrides.fetch?.(url, options); if (custom) return custom;
       if (url.endsWith('/pairings')) { starts++; return json({ deviceCode: 'd'.repeat(43), userCode: 'ABCD-EFGH', verificationUri: origin + '/receipt-devices', expiresAt: new Date(clock + 600_000).toISOString(), interval: 3 }, 201); }
       if (url.endsWith('/pairings/token')) return pending-- > 0 ? json({ status: 'authorization_pending' }, 202) : json({ accessToken: 's'.repeat(43), tokenType: 'Bearer', scope: 'receipt:recognize', expiresAt: null });
+      if (url === prefix + '/receipt-recognition/jobs') {
+        jobPolls = 0;
+        return json({ receiptId: defaultReceiptId, status: 'recognizing', stage: 'queued', stageLabel: '后端已收到照片，等待AI识别…', progress: 30, pollIntervalMs: 1000, elapsedMs: 0 }, 202, { 'X-Receipt-Id': defaultReceiptId });
+      }
+      if (url === prefix + '/receipt-recognition/jobs/' + defaultReceiptId) {
+        jobPolls++;
+        if (jobPolls === 1) return json({ receiptId: defaultReceiptId, status: 'recognizing', stage: 'recognizing', stageLabel: 'AI正在识别票据…', progress: 65, pollIntervalMs: 1000, elapsedMs: 1000 }, 202, { 'X-Receipt-Id': defaultReceiptId });
+        return json({ receiptId: defaultReceiptId, status: 'recognized', stage: 'recognized', stageLabel: '识别完成', progress: 100, pollIntervalMs: 0, elapsedMs: 2000, candidate }, 200, { 'X-Receipt-Id': defaultReceiptId });
+      }
       assert.equal(url, prefix + '/receipt-recognition'); return json(candidate);
     }, ...overrides.api,
   });
-  return { api, calls, states, encoded, advance: ms => { clock += ms; }, starts: () => starts };
+  return { api, calls, states, encoded, advance: ms => { clock += ms; }, starts: () => starts, receiptId: defaultReceiptId };
 }
 test('entry binding saves authorization without a photo, encoding or recognition upload', async () => {
   const store = memoryStore(), f = fixture({ store });
   assert.equal(await f.api.authorize(), true); assert.ok(store.read()); assert.equal(f.encoded.length, 0);
   assert.deepEqual(f.calls.map(call => call.url), ['/pairings', '/pairings/token', '/pairings/token'].map(path => prefix + path));
   assert.deepEqual(f.states.map(state => state.state), ['pending', 'idle']);
-  await f.api.recognize(photo); assert.equal(f.starts(), 1); assert.equal(f.calls.at(-1).url, prefix + '/receipt-recognition');
+  await f.api.recognize(photo); assert.equal(f.starts(), 1);
+  assert.equal(f.calls[3].url, prefix + '/receipt-recognition/jobs');
+  assert.equal(f.calls.at(-1).url, prefix + '/receipt-recognition/jobs/' + f.receiptId);
 });
 
 test('voice correction sends only the transcript and candidate through the authenticated JSON API', async () => {
@@ -106,30 +119,46 @@ test('cancelling entry binding stops polling without saving a credential or uplo
   await assert.rejects(f.api.authorize({ signal: controller.signal }), /CANCELLED/);
   assert.equal(store.read(), null); assert.equal(f.encoded.length, 0); assert.equal(f.calls.length, 1); assert.equal(f.states.at(-1).state, 'idle');
 });
-test('real HTTPS flow waits for approval before encoding or uploading and keeps secrets out of UI', async () => {
+test('real HTTPS flow waits for approval before encoding or uploading and polls progress cleanly', async () => {
   assert.equal(receiptApiConfig.baseUrl, origin);
-  const f = fixture(); const result = await f.api.recognize(photo); assert.deepEqual(result, { status: 200, body: candidate });
-  assert.deepEqual(f.calls.map(call => call.url), ['/pairings', '/pairings/token', '/pairings/token', '/receipt-recognition'].map(path => prefix + path));
-  const upload = f.calls.at(-1); assert.equal(upload.body, photo.data); assert.equal(upload.headers.Authorization, 'Bearer ' + 's'.repeat(43)); assert.equal(upload.headers['Content-Type'], 'image/jpeg'); assert.equal(upload.headers['X-Receipt-Upload'], '1');
+  const progressEvents = [];
+  const f = fixture();
+  const result = await f.api.recognize(photo, { onProgress: event => progressEvents.push(event) });
+  assert.deepEqual(result, { status: 200, body: candidate, receiptId: f.receiptId });
+  assert.deepEqual(f.calls.map(call => call.url), [
+    '/pairings', '/pairings/token', '/pairings/token',
+    '/receipt-recognition/jobs',
+    '/receipt-recognition/jobs/' + f.receiptId,
+    '/receipt-recognition/jobs/' + f.receiptId,
+  ].map(path => prefix + path));
+  const upload = f.calls[3];
+  assert.equal(upload.body, photo.data);
+  assert.equal(upload.headers.Authorization, 'Bearer ' + 's'.repeat(43));
+  assert.equal(upload.headers['Content-Type'], 'image/jpeg');
+  assert.equal(upload.headers['X-Receipt-Upload'], '1');
+  assert.match(upload.headers['X-Receipt-Request-Key'], /^[0-9a-f-]{36}$/i);
   for (const call of f.calls) { assert.equal(call.credentials, 'omit'); assert.equal(call.redirect, 'error'); assert.ok(call.signal); }
   assert.deepEqual(f.states.map(state => state.state), ['pending', 'idle']);
   assert.equal(JSON.stringify(f.states).includes('d'.repeat(43)), false); assert.equal(JSON.stringify(f.states).includes('s'.repeat(43)), false);
   assert.deepEqual(f.encoded, [photo]);
+  assert.deepEqual(progressEvents.map(e => e.stage), ['authorizing', 'preparing', 'uploading', 'queued', 'recognizing', 'recognized']);
+  assert.equal(progressEvents.at(-1).progress, 100);
+  assert.equal(progressEvents.at(-1).pollCount, 2);
 });
 test('long-lived grant is reused without time-based reauthorization and cleared only explicitly or when unauthorized', async () => {
   const f = fixture(); await f.api.recognize(photo); await f.api.recognize(photo); assert.equal(f.starts(), 1);
   f.advance(10 * 365 * 86400_000); await f.api.recognize(photo); assert.equal(f.starts(), 1);
   f.api.clear(); await f.api.recognize(photo); assert.equal(f.starts(), 2);
   let rejected = true;
-  const g = fixture({ fetch: url => url.endsWith('/receipt-recognition') && rejected ? json({ error: { code: 'DEVICE_UNAUTHORIZED' } }, 401) : null });
+  const g = fixture({ fetch: url => url.endsWith('/receipt-recognition/jobs') && rejected ? json({ error: { code: 'DEVICE_UNAUTHORIZED' } }, 401) : null });
   assert.equal((await g.api.recognize(photo)).status, 401); rejected = false; await g.api.recognize(photo); assert.equal(g.starts(), 2);
 });
 test('denied, expired, missing endpoint and unconfigured provider never upload or fabricate results', async () => {
   for (const [status, code] of [[403, 'DEVICE_ACCESS_DENIED'], [410, 'DEVICE_CODE_EXPIRED'], [404, 'DEVICE_ENDPOINT_UNAVAILABLE']]) {
     const f = fixture({ fetch: url => url.endsWith('/pairings/token') ? json({ error: { code } }, status) : null });
-    await assert.rejects(f.api.recognize(photo), new RegExp(code)); assert.equal(f.encoded.length, 0); assert.equal(f.calls.some(call => call.url.endsWith('/receipt-recognition')), false);
+    await assert.rejects(f.api.recognize(photo), new RegExp(code)); assert.equal(f.encoded.length, 0); assert.equal(f.calls.some(call => call.url.includes('/receipt-recognition')), false);
   }
-  const f = fixture({ fetch: url => url.endsWith('/receipt-recognition') ? json({ error: { code: 'RECEIPT_NOT_CONFIGURED' } }, 503) : null });
+  const f = fixture({ fetch: url => url.endsWith('/receipt-recognition/jobs') ? json({ error: { code: 'RECEIPT_NOT_CONFIGURED' } }, 503) : null });
   await assert.rejects(f.api.recognize(photo), /BACKEND_NOT_CONFIGURED/);
 });
 test('malformed or oversized responses and redirects are rejected', async () => {
@@ -159,7 +188,12 @@ test('authorization survives Agent restart and years of inactivity without anoth
   assert.equal(JSON.parse(store.read()).expiresAt, null); first.api.close(); assert.ok(store.read());
   const restarted = fixture({ store }); restarted.advance(20 * 365 * 86400_000);
   assert.equal((await restarted.api.recognize(photo)).status, 200); assert.equal(restarted.starts(), 0);
-  assert.deepEqual(restarted.calls.map(call => call.url), [prefix + '/receipt-recognition']); assert.deepEqual(restarted.states, []);
+  assert.deepEqual(restarted.calls.map(call => call.url), [
+    prefix + '/receipt-recognition/jobs',
+    prefix + '/receipt-recognition/jobs/' + restarted.receiptId,
+    prefix + '/receipt-recognition/jobs/' + restarted.receiptId,
+  ]);
+  assert.deepEqual(restarted.states, []);
 });
 
 test('revocation clears the saved grant while offline errors preserve it for the next launch', async () => {
@@ -248,4 +282,70 @@ test('discardReceipt calls DELETE /receipts/{id}, handles 204/404/409/401 and re
   mode = '401';
   await assert.rejects(f.api.discardReceipt(id), /AUTH_REQUIRED/);
   assert.equal(store.read(), null);
+});
+
+test('polling recovers from transient upload & poll errors, supports resumeReceiptId, and falls back on 404', async () => {
+  const id = 'e4f82d1a-00d4-40d3-a25c-302f55d1f331';
+  // 1) Transient upload error retries once with identical X-Receipt-Request-Key, and transient poll errors recover.
+  let submitAttempt = 0, pollAttempt = 0;
+  const keys = [], progress = [];
+  const f = fixture({
+    store: memoryStore(saved()),
+    fetch: async (url, options) => {
+      if (url.endsWith('/receipt-recognition/jobs')) {
+        submitAttempt++;
+        keys.push(options.headers['X-Receipt-Request-Key']);
+        if (submitAttempt === 1) throw new Error('dropped');
+        return json({ receiptId: id, status: 'recognizing', stage: 'queued', stageLabel: '后端已收到照片，等待AI识别…', progress: 30, pollIntervalMs: 1000, elapsedMs: 0 }, 202, { 'X-Receipt-Id': id });
+      }
+      if (url.endsWith('/receipt-recognition/jobs/' + id)) {
+        pollAttempt++;
+        if (pollAttempt === 1) throw new Error('wifi-blip');
+        if (pollAttempt === 2) return json({ error: { code: 'GATEWAY' } }, 503);
+        if (pollAttempt === 3) return json({ receiptId: id, status: 'recognizing', stage: 'autofilling', stageLabel: '正在参考历史单据补全…', progress: 93, pollIntervalMs: 1000, elapsedMs: 5000 }, 202);
+        return json({ receiptId: id, status: 'recognized', stage: 'recognized', stageLabel: '识别完成', progress: 100, pollIntervalMs: 0, elapsedMs: 6000, candidate }, 200);
+      }
+    },
+  });
+  const res = await f.api.recognize(photo, { onProgress: event => progress.push(event) });
+  assert.deepEqual(res, { status: 200, body: candidate, receiptId: id });
+  assert.equal(submitAttempt, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(pollAttempt, 4);
+  assert.ok(progress.some(p => p.stage === 'uploading-retry'));
+  assert.ok(progress.some(p => p.stage === 'reconnecting'));
+  assert.ok(progress.some(p => p.stage === 'autofilling' && p.progress === 93));
+
+  // 2) resumeReceiptId skips upload and polls directly.
+  const g = fixture({
+    store: memoryStore(saved()),
+    fetch: async url => {
+      assert.equal(url, prefix + '/receipt-recognition/jobs/' + id);
+      return json({ receiptId: id, status: 'recognized', stage: 'recognized', stageLabel: '识别完成', progress: 100, pollIntervalMs: 0, elapsedMs: 9000, candidate }, 200);
+    },
+  });
+  const resumed = await g.api.recognize(photo, { resumeReceiptId: id });
+  assert.deepEqual(resumed, { status: 200, body: candidate, receiptId: id });
+  assert.equal(g.encoded.length, 0);
+
+  // 3) Terminal backend failure surfaces domain code.
+  const h = fixture({
+    store: memoryStore(saved()),
+    fetch: async url => {
+      if (url.endsWith('/receipt-recognition/jobs')) return json({ receiptId: id, status: 'recognizing', stage: 'queued', stageLabel: '排队', progress: 30, pollIntervalMs: 1000, elapsedMs: 0 }, 202);
+      return json({ receiptId: id, status: 'failed', stage: 'failed', stageLabel: '识别失败', progress: 100, pollIntervalMs: 0, elapsedMs: 4000, error: { code: 'RECEIPT_TIMEOUT', message: 'timeout' } }, 200);
+    },
+  });
+  await assert.rejects(h.api.recognize(photo), /RECEIPT_TIMEOUT/);
+
+  // 4) Legacy backend returning 404 on /jobs falls back to /receipt-recognition.
+  const legacy = fixture({
+    store: memoryStore(saved()),
+    fetch: async url => {
+      if (url.endsWith('/receipt-recognition/jobs')) return json({ detail: 'Not Found' }, 404);
+      if (url.endsWith('/receipt-recognition')) return json(candidate, 200, { 'X-Receipt-Id': id });
+    },
+  });
+  const legacyRes = await legacy.api.recognize(photo);
+  assert.deepEqual(legacyRes, { status: 200, body: candidate, receiptId: id });
 });

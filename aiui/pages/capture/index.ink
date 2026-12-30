@@ -33,6 +33,7 @@ const normalizeReviewValues = (values = {}) => ({
 export default {
   data: {
     busy: false, bindingState: 'checking', captureState: 'idle', recognitionState: 'idle',
+    recognitionStageText: '', recognitionProgressPct: 0, recognitionMetaText: '', recognitionHasPendingJob: false,
     previewUrl: '', previewSession: 0, previewStatus: '',
     photoVisible: false, photoMessage: '',
     billVisible: false, bill: {}, receiptId: '',
@@ -168,7 +169,7 @@ export default {
     });
     this.recognition = createReceiptRecognitionController({
       recognize: (photo, options) => this.receiptApi.recognize(photo, options),
-      notify: ({ state, busy, result, error }) => {
+      notify: ({ state, busy, result, error, progress, pendingReceiptId }) => {
         if (this.pageClosed) return;
         if (state !== 'recognized') {
           this.clearResultTimers();
@@ -178,7 +179,8 @@ export default {
           this.cancelReviewOptions();
           this.resultValues = null; this.draftDirty = false;
         }
-        const messages = { AUTH_STORAGE_UNAVAILABLE: '当前运行时不支持保存设备授权，请升级运行时', AUTH_STORAGE_FAILED: '设备授权存储失败，请重试', RECEIPT_ARCHIVE_FAILED: '原图保存失败，请重试', AUTH_REQUIRED: '设备授权已失效，请重试并在手机授权', DEVICE_ACCESS_DENIED: '已拒绝授权，可重试重新申请', DEVICE_CODE_EXPIRED: '授权码已过期，请重试', DEVICE_CODE_USED: '授权码已使用，请重试', DEVICE_RATE_LIMIT: '授权请求过于频繁，请稍后重试', DEVICE_ENDPOINT_UNAVAILABLE: '后端尚未部署设备授权接口', RATE_LIMITED: '识别请求过于频繁，请稍后重试', TIMEOUT: '识别超时，请重试', INVALID_RESULT: '识别结果无效，请重试', NETWORK_ERROR: '连接失败，请检查网络后重试', BACKEND_UNAVAILABLE: '识别服务暂不可用，请稍后重试', BACKEND_NOT_CONFIGURED: '后端尚未配置识别服务', RECEIPT_PROVIDER_CONFIG: 'AI密钥或模型配置不可用，请检查后端配置', RECEIPT_PROVIDER_LIMIT: 'AI服务额度或速率受限，请稍后重试', RECEIPT_PROVIDER_ERROR: 'AI服务商返回错误，原图已保存，请稍后重试', RECEIPT_CONNECTION: '后端无法连接AI服务，请检查服务器网络', RECEIPT_TIMEOUT: 'AI识别超时，原图已保存，可稍后重试', RECEIPT_INVALID_RESULT: 'AI识别结果格式无效，原图已保存', RECEIPT_INCOMPLETE: 'AI识别结果不完整，请重试或手工录入', RECEIPT_REFUSED: 'AI无法处理此图片，请重新拍摄或手工录入', BACKEND_REDIRECT: '后端地址发生跳转，请检查 HTTPS 配置', BACKEND_CONFIG: '后端 HTTPS 地址配置无效', RUNTIME_UNSUPPORTED: '当前运行时不支持识别网络接口', IMAGE_TOO_LARGE: '照片过大，请重新拍摄', IMAGE_ENCODING_UNSUPPORTED: '当前运行时不支持照片格式转换', IMAGE_ENCODING_FAILED: '照片转换失败，请重新拍摄', RECEIPT_NOT_FOUND: '未识别到账单，请重新拍摄', RECOGNITION_FAILED: '识别失败，请重试' };
+        const messages = { AUTH_STORAGE_UNAVAILABLE: '当前运行时不支持保存设备授权，请升级运行时', AUTH_STORAGE_FAILED: '设备授权存储失败，请重试', RECEIPT_ARCHIVE_FAILED: '原图保存失败，请重试', AUTH_REQUIRED: '设备授权已失效，请重试并在手机授权', DEVICE_ACCESS_DENIED: '已拒绝授权，可重试重新申请', DEVICE_CODE_EXPIRED: '授权码已过期，请重试', DEVICE_CODE_USED: '授权码已使用，请重试', DEVICE_RATE_LIMIT: '授权请求过于频繁，请稍后重试', DEVICE_ENDPOINT_UNAVAILABLE: '后端尚未部署设备授权接口', RATE_LIMITED: '识别请求过于频繁，请稍后重试', TIMEOUT: '识别超时，请重试', INVALID_RESULT: '识别结果无效，请重试', NETWORK_ERROR: '连接失败，请检查网络后重试', BACKEND_UNAVAILABLE: '识别服务暂不可用，请稍后重试', BACKEND_NOT_CONFIGURED: '后端尚未配置识别服务', RECEIPT_PROVIDER_CONFIG: 'AI密钥或模型配置不可用，请检查后端配置', RECEIPT_PROVIDER_LIMIT: 'AI服务额度或速率受限，请稍后重试', RECEIPT_PROVIDER_ERROR: 'AI服务商返回错误，原图已保存，请稍后重试', RECEIPT_CONNECTION: '后端无法连接AI服务，请检查服务器网络', RECEIPT_TIMEOUT: 'AI识别超时，原图已保存，可稍后重试', RECEIPT_INVALID_RESULT: 'AI识别结果格式无效，原图已保存', RECEIPT_INCOMPLETE: 'AI识别结果不完整，请重试或手工录入', RECEIPT_REFUSED: 'AI无法处理此图片，请重新拍摄或手工录入', RECEIPT_INTERRUPTED: '后端识别任务已中断，请重试', BACKEND_REDIRECT: '后端地址发生跳转，请检查 HTTPS 配置', BACKEND_CONFIG: '后端 HTTPS 地址配置无效', RUNTIME_UNSUPPORTED: '当前运行时不支持识别网络接口', IMAGE_TOO_LARGE: '照片过大，请重新拍摄', IMAGE_ENCODING_UNSUPPORTED: '当前运行时不支持照片格式转换', IMAGE_ENCODING_FAILED: '照片转换失败，请重新拍摄', RECEIPT_NOT_FOUND: '未识别到账单，请重新拍摄', RECOGNITION_FAILED: '识别失败，请重试' };
+        const hasPendingJob = Boolean(pendingReceiptId);
         const recognized = state === 'recognized' && !!result;
         if (recognized) {
           this.resultValues = normalizeReviewValues(result.values);
@@ -186,7 +188,8 @@ export default {
           const resultNotice = (result.warnings || []).filter(note => typeof note === 'string' && (note.includes('已参考过往') || note.includes('补全'))).join('；');
           this.preloadReviewOptions();
           this.enterResultView('summary', {
-            recognitionState: state, authorizationVisible: false, authorizationCode: '', authorizationUrl: '',
+            recognitionState: state, recognitionStageText: '', recognitionProgressPct: 100, recognitionMetaText: '', recognitionHasPendingJob: false,
+            authorizationVisible: false, authorizationCode: '', authorizationUrl: '',
             billVisible: true, receiptId: result.receiptId || '', bill: presentBill(this.resultValues),
             resultState: 'pending', resultMessage: '转动头部移动指针，停留1秒自动确认', resultNotice,
             voiceActive: false, voiceState: 'idle', voiceListening: false, voiceTranscript: '', voiceScrollTop: 0,
@@ -194,7 +197,33 @@ export default {
           });
           return;
         }
-        this.setData({ recognitionState: state, ...(!busy ? { authorizationVisible: false, authorizationCode: '', authorizationUrl: '' } : {}), billVisible: false, receiptId: '', bill: {}, resultView: 'summary', resultState: 'idle', resultMessage: '', resultNotice: '', voiceActive: false, voiceState: 'idle', voiceListening: false, voiceTranscript: '', voiceScrollTop: 0, pointerFocus: '', pointerProgressPct: 0, pointerArmed: false, busy: busy || !!this.controller?.snapshot().busy || this.captureActionBusy, canRetry: state === 'failed', ...(state === 'recognizing' ? { message: '正在识别账单…' } : state === 'failed' ? { message: messages[error] || messages.RECOGNITION_FAILED } : {}) });
+        const stageText = state === 'recognizing' ? (progress?.label || '正在识别账单…') : '';
+        const progressPct = state === 'recognizing' ? (Number.isFinite(progress?.progress) ? progress.progress : 5) : 0;
+        let metaText = '';
+        if (state === 'recognizing' && progress) {
+          const secs = Math.max(0, Math.floor((progress.elapsedMs || 0) / 1000));
+          const parts = [];
+          if (secs > 0) parts.push(`已用 ${secs}s`);
+          if (progress.pollCount > 0) parts.push(`状态同步 #${progress.pollCount}`);
+          else if (progress.phase === 'uploading') parts.push('上传照片中');
+          metaText = parts.join(' · ');
+        }
+        let failureMessage = messages[error] || messages.RECOGNITION_FAILED;
+        if (state === 'failed' && hasPendingJob) {
+          failureMessage = error === 'TIMEOUT'
+            ? '同步等待超时，后端可能已识别完成，点击「继续同步」查看'
+            : '网络中断，后端已收到照片，点击「继续同步」同步结果';
+        }
+        this.setData({
+          recognitionState: state, recognitionStageText: stageText, recognitionProgressPct: progressPct, recognitionMetaText: metaText, recognitionHasPendingJob: state === 'failed' && hasPendingJob,
+          ...(!busy ? { authorizationVisible: false, authorizationCode: '', authorizationUrl: '' } : {}),
+          billVisible: false, receiptId: '', bill: {}, resultView: 'summary', resultState: 'idle', resultMessage: '', resultNotice: '',
+          voiceActive: false, voiceState: 'idle', voiceListening: false, voiceTranscript: '', voiceScrollTop: 0,
+          pointerFocus: '', pointerProgressPct: 0, pointerArmed: false,
+          busy: busy || !!this.controller?.snapshot().busy || this.captureActionBusy,
+          canRetry: state === 'failed',
+          ...(state === 'recognizing' ? { message: stageText } : state === 'failed' ? { message: failureMessage } : {}),
+        });
       },
     });
     const resolveImageCapture = () => typeof ImageCapture === 'function' ? ImageCapture : (typeof globalThis.ImageCapture === 'function' ? globalThis.ImageCapture : null);
@@ -1205,9 +1234,14 @@ export default {
 <view class="preview-frame" ink:if="{{bindingState === 'bound' && !billVisible && !photoVisible && !authorizationVisible}}" bindtap="capture"><video id="receipt-viewfinder" ink:if="{{previewUrl}}" data-session="{{previewSession}}" src="{{previewUrl}}" class="viewfinder" autoplay="true" muted="true" object-fit="contain" bindplaying="previewPlaying" binderror="previewError"></video></view>
 <canvas id="captured-photo" width="400" height="180" class="{{photoVisible && !billVisible && !authorizationVisible ? 'photo-canvas' : 'photo-canvas photo-hidden'}}"></canvas>
 <text class="preview-status" ink:if="{{previewStatus && previewUrl && !billVisible && !photoVisible && !authorizationVisible}}">{{previewStatus}}</text>
-<text class="hint" ink:if="{{!billVisible && !authorizationVisible}}">{{message || entryHint}}</text>
+<view class="recognition-progress" ink:if="{{!billVisible && !authorizationVisible && recognitionState === 'recognizing'}}">
+  <view class="recognition-progress-head"><text class="recognition-stage">{{recognitionStageText || message || '正在识别账单…'}}</text><text class="recognition-pct">{{recognitionProgressPct}}%</text></view>
+  <view class="recognition-track"><view class="recognition-fill" style="width:{{recognitionProgressPct}}%;"></view></view>
+  <text class="recognition-meta" ink:if="{{recognitionMetaText}}">{{recognitionMetaText}}</text>
+</view>
+<text class="hint" ink:if="{{!billVisible && !authorizationVisible && recognitionState !== 'recognizing'}}">{{message || entryHint}}</text>
 <text class="hint" ink:if="{{!billVisible && !authorizationVisible && photoMessage}}">{{photoMessage}}</text>
-<button class="retry" ink:if="{{!billVisible && canRetry}}" bindtap="retry" disabled="{{busy}}">{{bindingState === 'failed' ? '重新绑定' : '重试'}}</button>
+<button class="retry" ink:if="{{!billVisible && canRetry}}" bindtap="retry" disabled="{{busy}}">{{bindingState === 'failed' ? '重新绑定' : (recognitionHasPendingJob ? '继续同步' : '重试')}}</button>
 <button class="retry" ink:if="{{!billVisible && canRetry && photoVisible}}" bindtap="retake" disabled="{{busy}}">重拍</button>
 </view></page>
 <style>
@@ -1219,6 +1253,13 @@ export default {
 .photo-canvas { width:100%; height:0; flex:1; min-height:0; align-self:center; object-fit:contain; }
 .photo-hidden { height:0; flex:0; visibility:hidden; }
 .preview-status { flex-shrink:0; font-size:12px; line-height:16px; text-align:center; padding-top:4px; }
+.recognition-progress { flex-shrink:0; width:100%; box-sizing:border-box; margin-top:6px; padding:6px 10px; border:1px solid #1b632d; border-radius:8px; background-color:#031208; display:flex; flex-direction:column; }
+.recognition-progress-head { display:flex; flex-direction:row; justify-content:space-between; align-items:center; }
+.recognition-stage { flex:1; min-width:0; font-size:15px; line-height:20px; color:#afffc7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:8px; }
+.recognition-pct { flex-shrink:0; font-size:15px; line-height:20px; font-weight:700; color:#00ff66; }
+.recognition-track { width:100%; height:6px; margin-top:5px; background-color:#0b2b14; border-radius:3px; overflow:hidden; }
+.recognition-fill { height:100%; background-color:#00ff66; }
+.recognition-meta { margin-top:4px; font-size:12px; line-height:16px; color:#70ed98; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .hint { font-size:16px; text-align:center; margin-top:8px; }
 .retry { font-size:16px; margin-top:8px; }
 .authorization { display:flex; flex-direction:column; align-items:center; }
@@ -1276,6 +1317,10 @@ export default {
 .pointer-armed { background-color:rgba(0,255,102,0.75); }
 .pointer-idle { background-color:transparent; border-color:#70ed98; }
 @media (max-height:200px) {
+  .recognition-progress { margin-top:3px; padding:3px 6px; border-radius:4px; }
+  .recognition-stage, .recognition-pct { font-size:11px; line-height:14px; }
+  .recognition-track { height:4px; margin-top:3px; }
+  .recognition-meta { margin-top:2px; font-size:10px; line-height:12px; }
   .top-status { font-size:10px; line-height:12px; }
   .dwell-track { height:2px; margin-top:1px; }
   .pt-card { padding:0 4px; border-width:1px; border-radius:4px; }

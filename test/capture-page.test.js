@@ -946,3 +946,44 @@ test('retaking after recognition failure releases the old photo and opens a fres
   await r.p.onReady(); assert.equal(await r.p.capture(), false); assert.match(r.p.data.message, /未识别到账单/);
   assert.equal(await r.p.retake(), true); assert.equal(r.p.controller.snapshot().photo, null); assert.equal(r.p.data.captureState, 'previewing'); assert.equal(r.counts().requests, 2);
 });
+
+test('capture page reports live upload/polling progress and switches retry to resume sync after transient timeout', async t => {
+  const id = DEFAULT_RECEIPT_ID;
+  let rejectFirst;
+  const firstPending = new Promise((_, reject) => { rejectFirst = reject; });
+  const seenOptions = [];
+  let attempt = 0;
+  const r = page({
+    recognize: async (_photo, options) => {
+      seenOptions.push({ resumeReceiptId: options?.resumeReceiptId || '' });
+      attempt++;
+      if (attempt === 1) {
+        options?.onProgress?.({ phase: 'uploading', stage: 'uploading', label: '正在上传照片到知产…', progress: 22, elapsedMs: 300, pollCount: 0 });
+        options?.onProgress?.({ phase: 'recognizing', stage: 'recognizing', label: 'AI正在识别票据…', progress: 65, elapsedMs: 8100, pollCount: 7, receiptId: id });
+        return firstPending;
+      }
+      return result();
+    },
+  });
+  t.after(() => r.p.onUnload());
+  await r.p.onReady();
+  const run = r.p.capture();
+  await flush();
+  assert.equal(r.p.data.recognitionState, 'recognizing');
+  assert.equal(r.p.data.recognitionStageText, 'AI正在识别票据…');
+  assert.equal(r.p.data.recognitionProgressPct, 65);
+  assert.equal(r.p.data.recognitionMetaText, '已用 8s · 状态同步 #7');
+
+  const syncErr = new Error('TIMEOUT');
+  syncErr.receiptId = id;
+  rejectFirst(syncErr);
+  assert.equal(await run, false);
+  assert.equal(r.p.data.canRetry, true);
+  assert.equal(r.p.data.recognitionHasPendingJob, true);
+  assert.match(r.p.data.message, /继续同步/);
+
+  assert.equal(await r.p.retry(), true);
+  assert.equal(seenOptions[1].resumeReceiptId, id);
+  assert.equal(r.p.data.billVisible, true);
+  assert.equal(r.p.data.recognitionHasPendingJob, false);
+});
